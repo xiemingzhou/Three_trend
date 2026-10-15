@@ -33,6 +33,9 @@ class GraphObservedEncoder(nn.Module):
     """Owns the MMCas backbone and the registered two-branch fusion."""
     def __init__(self, backbone, hidden=64):
         super().__init__()
+        from .temporal.concat_neural import NeuralPointProcess
+        if not isinstance(backbone.temporal_model, NeuralPointProcess):
+            raise TypeError('GraphObservedEncoder requires the ConCat temporal module')
         self.backbone = backbone
         self.fusion = GraphObservedFusion(backbone.x_dim, backbone.temporal_model.hdim,
                                           intervals=1, hidden=hidden)
@@ -44,16 +47,12 @@ class GraphObservedEncoder(nn.Module):
 
 
 def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
-                        fusion_hidden=64, temporal_backend='concat'):
-    """Build the authorized upper path; defaults match existing sample config."""
+                        fusion_hidden=64):
+    """Build the upper path with ConCat; defaults match existing sample config."""
     from .spatiotemporal import MMCas
     from .gnn.gcn import SuperGAT
-    from .temporal import NeuralFusionODE
     from .temporal.concat_neural import NeuralPointProcess
-    if temporal_backend not in ('concat', 'mmcas'):
-        raise ValueError('temporal_backend must be concat or mmcas')
-    temporal_cls = NeuralPointProcess if temporal_backend == 'concat' else NeuralFusionODE
-    temporal = temporal_cls(cond_dim=2 * x_dim + 2 * y_dim,
+    temporal = NeuralPointProcess(cond_dim=2 * x_dim + 2 * y_dim,
                             hidden_dims=[temporal_hidden], cond=True, style='gru',
                             otreg_strength=0.1)
     backbone = MMCas(temporal, SuperGAT(x_dim, x_dim, graph_heads),

@@ -16,7 +16,7 @@ conda activate /home/xiemingzhou/.conda/envs/xmz_concat
 # 仅当此处尚不存在 data 时建立链接；已有目录先核查，不覆盖。
 ln -s /mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data data
 git rev-parse HEAD
-OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -u tools/validate_upper.py --device cpu --temporal concat
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -u tools/validate_upper.py --device cpu
 ```
 
 验证程序读取既有 `train_t10800_s100.pkl`，不安装依赖、不预处理、不运行训练。GPU 检查需先取得资源，再用 `--device cuda:0`。回传 commit、完整命令和输出/异常。
@@ -25,4 +25,4 @@ OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -u tools/valid
 
 详细边界见 `docs/requirements_and_interfaces.md`，来源见 `docs/migration_manifest.md`，证据见 `docs/progress_and_validation.md`。
 
-构建上半部分：`from model.trends import build_upper_encoder; model = build_upper_encoder()`，默认ConCat；`temporal_backend="mmcas"`保留原时间模块对照。额外返回未验证似然及事件前状态，仅诊断，不启用似然损失。提交约定见 CONTRIBUTING.md。
+构建上半部分：`from model.trends import build_upper_encoder; model = build_upper_encoder()`，该支路固定使用ConCat，无时间模块切换参数。额外返回未验证似然及事件前状态，仅诊断，不启用似然损失。提交约定见 CONTRIBUTING.md。

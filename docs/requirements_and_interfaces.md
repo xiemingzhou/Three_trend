@@ -18,4 +18,6 @@
 
 两路融合是参考三路融合的算法变体：保留图投影、状态与 log1p(积分) 投影；门控从 3 路改为 2 路，删除粉丝及未来计算。无新增 embedding。K、未来损失、粉丝历史、生成路线、严格在线协议均未冻结。
 
-④：build_upper_encoder默认ConCat，原时间模块保留可选对照。四返回值整理为状态、J=1积分、unvalidated_loglik[B]、pre_hiddens[B,S,H]。S依赖求解读出。原似然包含根帖且使用整段观测图条件，仅诊断，不作为因果TPP损失；时间尺度仍为秒/To，起终点0/1。
+④：build_upper_encoder固定使用ConCat，删除temporal_backend参数，不提供旧时间模块模式。四返回值整理为状态、J=1积分、unvalidated_loglik[B]、pre_hiddens[B,S,H]。S依赖求解读出。原似然包含根帖且使用整段观测图条件，仅诊断，不作为因果TPP损失；时间尺度仍为秒/To，起终点0/1。
+
+最新范围修正：上半部分支路固定ConCat，验证入口也无--temporal开关；原图forward快照只用于验证编码抽取一致性，其时间模块同样使用ConCat（仅适配返回值），不再比较旧时间模块。历史基线train.py不属于该新支路。

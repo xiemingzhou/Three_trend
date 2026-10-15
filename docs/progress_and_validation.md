@@ -13,3 +13,5 @@
 本地静态结果详见 local_static_check.txt：34个Python文件可解析；graphwave/utils/function_utils.py:14保留源文件Python 2语法，该辅助文件不在当前上半部分调用路径。git diff --cached --check报告原样复制文件中的尾部空白/末尾空行（GraphWave和transformer/Constants.py），未为格式清理改变来源文件。新增代码及本轮修改文件未报告空白问题。
 
 用户更正后新增④：ConCat neural.py原样迁移为concat_neural.py，四项返回接口适配，新增默认ConCat构建入口。原时间模块保留对照。验证脚本新增--temporal及状态/积分对照，尚未实际运行。ConCat本地diffeq_layers/container.py、wrappers.py含不可读二进制内容，未复制，改用已有MMCas可读依赖；不能声称两文件来源等价。其他共同依赖逐字节核对。
+
+2026-10-15最新修正：删除build_upper_encoder时间后端参数及验证脚本--temporal开关，支路固定ConCat。验证中的冻结原图forward也接相同ConCat，只保留图编码抽取对照；不再运行旧时间模块对照。此前记载的可选模式已撤销。数值验证仍待服务器执行。
