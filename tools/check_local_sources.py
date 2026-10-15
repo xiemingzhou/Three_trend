@@ -1,0 +1,60 @@
+"""Local-only provenance check; requires the original sibling directory."""
+import ast
+import hashlib
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+source = root.parent / 'MMCas-AAAI'
+failures = []
+parsed = 0
+for path in root.rglob('*.py'):
+    try:
+        ast.parse(path.read_text(encoding='utf-8-sig'))
+        parsed += 1
+    except SyntaxError as error:
+        failures.append((path.relative_to(root).as_posix(), error.lineno, error.msg))
+assert all(p.startswith('graphwave/utils/') for p, _, _ in failures), failures
+rows = []
+changed = []
+for path in sorted(source.rglob('*')):
+    rel = path.relative_to(source)
+    target = root / rel
+    if not target.is_file() or '__pycache__' in rel.parts or rel.as_posix() == 'README.md':
+        continue
+    same = path.read_bytes() == target.read_bytes()
+    if not same:
+        changed.append(rel.as_posix())
+    rows.append(f'| `{rel.as_posix()}` | `{hashlib.sha256(path.read_bytes()).hexdigest()}` | '
+                f'{"unchanged" if same else "extract encoding; add pooling"} |')
+assert changed == ['model/spatiotemporal.py'], changed
+
+
+def method(path, name):
+    tree = ast.parse(path.read_text(encoding='utf-8-sig'))
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'MMCas')
+    return next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == name).body
+
+
+a = method(source / 'model/spatiotemporal.py', 'forward')
+b = method(root / 'model/spatiotemporal.py', 'encode_graph')
+assert [ast.dump(n) for n in a[:-3]] == [ast.dump(n) for n in b[:len(a)-3]]
+assert (root / 'tools/reference_mmcas.py').read_bytes() == (source / 'model/spatiotemporal.py').read_bytes()
+reference = root.parent / 'multitrend_reference.py'
+header = '''# Migration manifest
+
+Local MMCas-AAAI sources, no Git metadata. Copyright headers retained; license file not found, status unconfirmed.
+
+①③ graph/event computations unchanged (AST check). ② adds masked mean after cg_back, including root. Original temporal source unchanged. ⑦ adapts standalone MultiTrendHead lines 70-92: projections, log1p integral and gated sum retained; three-way to two-way gating is an explicit algorithm variant. No follower, ConCat or future head migrated. Original forward prediction retained. README rewritten for new project; original requirements retained as historical inventory, not an install instruction.
+
+| Source relative to MMCas-AAAI | SHA256 before migration | Action |
+|---|---|---|
+'''
+(root / 'docs/migration_manifest.md').write_text(
+    header + '\n'.join(rows) + '\n\nmultitrend_reference.py SHA256: `' +
+    hashlib.sha256(reference.read_bytes()).hexdigest() + '`\n', encoding='utf-8')
+report = (f'PASS: {parsed} Python files parsed; pre-temporal encoding AST unchanged; '
+          'only migrated model/spatiotemporal.py changed; original snapshot identical.\n'
+          f'Unchanged legacy GraphWave Python-2 syntax: {failures}\n'
+          'No numerical runtime checks: torch/PyG/torchdiffeq unavailable locally.\n')
+(root / 'docs/local_static_check.txt').write_text(report, encoding='utf-8')
+print(report)

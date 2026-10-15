@@ -1,0 +1,43 @@
+# Migration manifest
+
+Local MMCas-AAAI sources, no Git metadata. Copyright headers retained; license file not found, status unconfirmed.
+
+①③ graph/event computations unchanged (AST check). ② adds masked mean after cg_back, including root. Original temporal source unchanged. ⑦ adapts standalone MultiTrendHead lines 70-92: projections, log1p integral and gated sum retained; three-way to two-way gating is an explicit algorithm variant. No follower, ConCat or future head migrated. Original forward prediction retained. README rewritten for new project; original requirements retained as historical inventory, not an install instruction.
+
+| Source relative to MMCas-AAAI | SHA256 before migration | Action |
+|---|---|---|
+| `data_utils_fast.pyx` | `060a1311761aee07f8d7bd9ec939ec100b0539286ddaa11dd98944cca16da12d` | unchanged |
+| `gen_emb.py` | `007bfab3c2f485fe6145748e31eedc178bf25409ac5a400b8507c95471231c36` | unchanged |
+| `graphwave/__init__.py` | `c0e055faed5f86f1d7f91b86b05771d1f1ae714c17f6196b5ba1b60baf760e84` | unchanged |
+| `graphwave/characteristic_functions.py` | `acaa4b1fdca7eeb6a48eba0c210ab4554b7dea1f1deafe8087bed08569d3aec4` | unchanged |
+| `graphwave/graphwave.py` | `bd9f68c5634ba1e180dbe43ddac1bbb3efce451ffee640632087609a49fd5077` | unchanged |
+| `graphwave/utils/__init__.py` | `c0e055faed5f86f1d7f91b86b05771d1f1ae714c17f6196b5ba1b60baf760e84` | unchanged |
+| `graphwave/utils/function_utils.py` | `085a4bfc4c999e045b6c72bd998eb8badd89734cd48a64493be3001e6e2f0dee` | unchanged |
+| `graphwave/utils/graph_tools.py` | `3ac5696b59987cfe563131bac53fa9506e6e7e49e552b7dc728bd173686c2653` | unchanged |
+| `graphwave/utils/utils.py` | `8d42cfafbfd722c37c9cee79fa4cc7c351e5577c726f91c34fc465e4e64ffb8f` | unchanged |
+| `model/__init__.py` | `70c259fe066639a18fc6abd44bc3848a570f880fd9b2e60e4a2dbb41a21b8196` | unchanged |
+| `model/diffeq_layers/__init__.py` | `f236b4c88dd726450c369bfa67f97bce12f7b4eb30c3f2b72ec1f3b027555206` | unchanged |
+| `model/diffeq_layers/basic.py` | `7b6cc689385e6b21bdb22c4d822212d67acdfb8270d6ee984944f8d3f0fbe6a6` | unchanged |
+| `model/diffeq_layers/container.py` | `e498943d23efc75593b2d849145042d17ffd147b71714ff173697b0e571c90c0` | unchanged |
+| `model/diffeq_layers/wrappers.py` | `0918b02ea9d5a9425d5ad446f136697bc73e3da37c8cb245c1ca6367a368d6a5` | unchanged |
+| `model/gnn/__init__.py` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` | unchanged |
+| `model/gnn/gcn.py` | `d70a9c914ab14f8a504486e4180a174d5d3daae367d341693bcf9da301c021b2` | unchanged |
+| `model/spatiotemporal.py` | `16d527c5e8c3da8bca18e90aee8962fd6df8c0619de27cda23479b4de8e8d234` | extract encoding; add pooling |
+| `model/temporal/__init__.py` | `7bd2b1decd190dd7bface838a355ef6258c895cfe705b25921173ff0d292a28c` | unchanged |
+| `model/temporal/basic.py` | `a03e5171c7ca78c2d866714f34715979235c5ad4fcca977149a10975c7f142b9` | unchanged |
+| `model/temporal/neural.py` | `5c9452bfcef6e73b0cf1e0a3eb7f95c01ae2b67e3315bc8d970f13c3e7c526fb` | unchanged |
+| `model/transformer/__init__.py` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` | unchanged |
+| `model/transformer/Constants.py` | `b7c52816c2fed5044791f77ab1ab965b7357c6cb8b55c3845febfc88a4376beb` | unchanged |
+| `model/transformer/Layers.py` | `a82942fe8db466dfb64554867df18aed17735fbf784aa1bf797714f0e972d249` | unchanged |
+| `model/transformer/Models.py` | `1829aea7c8489d261cd22bdc1c6b9a5ec71a3fbec696608d7a910edf0f8f5c66` | unchanged |
+| `model/transformer/Modules.py` | `4f915a30108022b797acbcbaf844a285a8a3df096dd05a01e7f0f7fd6fbc440a` | unchanged |
+| `model/transformer/SubLayers.py` | `b23fc52592312675f27aca0200c142e6add964253b68cb83ac49107f581bca98` | unchanged |
+| `model/utils/__init__.py` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` | unchanged |
+| `model/utils/datasets.py` | `311cd71ae82d618603a82636877e8ca3954e0c5de2b97109f7bf0f7beb9ca387` | unchanged |
+| `model/utils/iterators.py` | `a57a0ad340f2cb727ef3eaeba130280514a472dc579dc0afdd38b9be696a5021` | unchanged |
+| `model/utils/utils.py` | `c9df200728477d75662941d0772ffd25ec0412b2f650e25619680efce5a9d689` | unchanged |
+| `requirements.txt` | `43c1f82fac9360cc3467b46fd6e8eb397fbcdebc086b474e1e5728ca5ba9c0a9` | unchanged |
+| `setup.py` | `39f184cc91b082c610c3ab9887aa7c362266d93cecc5ad84745a8bdc9cd7a726` | unchanged |
+| `train.py` | `83fb9c5c06e0ee15140acba0b9175f54258997e7e6509392b29ba7e55939d9aa` | unchanged |
+
+multitrend_reference.py SHA256: `12dee94972e6e6d1b637bb69225875cb70af531a085129ba76a26f410aa7958c`

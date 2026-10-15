@@ -1,0 +1,13 @@
+# 进度与证据
+
+2026-10-15，本地 Windows。
+
+已实现：独立研究副本；MMCas.encode_graph/encode_observed；有效节点平均摘要；GraphObservedFusion/GraphObservedEncoder。原 MMCas.forward 委托新编码入口后仍使用原单值预测头，作为兼容基线。时间源码和图卷积源码原样保留。
+
+本地验证环境：Codex bundled Python，无 torch/torch_geometric/torchdiffeq。只执行源码语法/AST和来源差异检查；没有进行数值前向、反向或训练。原服务器 38 条样例运行记录沿用交接文档，不重复运行，不作为本轮通过证据。
+
+服务器待验：tools/validate_upper.py，读取原真实缓存，验证单样本、不等长批、同权重原预测对照、padding 图摘要、两路输入响应、梯度和更新、保存重加载。脚本存在不等于通过。对照使用 tools/reference_mmcas.py（迁移前本地原文件快照）。容差 atol=1e-5/rtol=1e-4，失败需定位，不能自动调宽。梯度更新为诊断目标，不是任务训练或预测效果证据。
+
+未完成：服务器实际执行、本地与服务器缓存审计、ConCat、粉丝、未来标签/预测头/训练损失、效果实验。下一步先回传本轮验证输出，再确定下一轮范围。
+
+本地静态结果详见 local_static_check.txt：34个Python文件可解析；graphwave/utils/function_utils.py:14保留源文件Python 2语法，该辅助文件不在当前上半部分调用路径。git diff --cached --check报告原样复制文件中的尾部空白/末尾空行（GraphWave和transformer/Constants.py），未为格式清理改变来源文件。新增代码及本轮修改文件未报告空白问题。
