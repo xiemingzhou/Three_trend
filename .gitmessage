@@ -1,0 +1,4 @@
+# <type>(<scope>): <中文变更说明>
+# 类型：feat fix refactor test docs perf build ci chore
+# 范围：model data train eval loss config utils experiment
+# 标题简短、不加句号；正文用中文说明原因、影响和实际验证
