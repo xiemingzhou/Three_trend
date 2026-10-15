@@ -123,8 +123,15 @@ def main():
     for name, parameter in encoder.named_parameters():
         if parameter.grad is not None:
             assert torch.isfinite(parameter.grad).all(), name
-    for layer in (fusion.graph, fusion.observed, fusion.gate, backbone.cg):
-        assert layer.weight.grad is not None and layer.weight.grad.abs().sum() > 0
+    checked_weights = {
+        'fusion.graph.weight': fusion.graph.weight,
+        'fusion.observed.weight': fusion.observed.weight,
+        'fusion.gate.weight': fusion.gate.weight,
+        'backbone.cg.linear1.weight': backbone.cg.linear1.weight,
+    }
+    for name, weight in checked_weights.items():
+        assert weight.grad is not None, f'{name}: gradient is absent'
+        assert weight.grad.abs().sum() > 0, f'{name}: gradient is zero'
     optimizer.step()
     assert not torch.equal(before, fusion.graph.weight)
     saved = io.BytesIO()

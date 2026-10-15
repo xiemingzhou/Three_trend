@@ -17,3 +17,5 @@
 2026-10-15最新修正：删除build_upper_encoder时间后端参数及验证脚本--temporal开关，支路固定ConCat。验证中的冻结原图forward也接相同ConCat，只保留图编码抽取对照；不再运行旧时间模块对照。此前记载的可选模式已撤销。数值验证仍待服务器执行。
 
 2026-10-15服务器首次验证反馈：缓存加载成功，但① encode_graph中self.cg输入投影失败（Double输入/Float权重），尚未进入ConCat和融合。原train.py使用utils.cast将输入转float32，验证脚本仅迁移device遗漏dtype转换。修复验证kwargs：结构/全局/时间/用户/文本/图片特征沿用模型浮点dtype（默认float32），起终点同尺度同dtype；ID、mask、图索引不强制浮点化。Dataset慢速创建Tensor警告不是本次异常原因，未在此修复中改动。已做本地静态检查；修复后服务器重跑仍待回传，不标记通过。
+
+后续服务器反馈：验证执行至梯度检查时，访问backbone.cg.weight触发AttributeError；cg为MLP2，实际参数为cg.linear1.weight。按脚本执行顺序，前向、源路径对照、padding、输入响应及反向传播已越过；参数更新和保存重加载尚未完成。修复检查对象为明确命名的Parameter，保留梯度存在/非零要求，失败时输出参数名。此项属于验证脚本属性访问修复，不改模型或算法。修复后整体服务器验收待回传。
