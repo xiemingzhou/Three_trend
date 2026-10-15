@@ -19,3 +19,19 @@
 2026-10-15服务器首次验证反馈：缓存加载成功，但① encode_graph中self.cg输入投影失败（Double输入/Float权重），尚未进入ConCat和融合。原train.py使用utils.cast将输入转float32，验证脚本仅迁移device遗漏dtype转换。修复验证kwargs：结构/全局/时间/用户/文本/图片特征沿用模型浮点dtype（默认float32），起终点同尺度同dtype；ID、mask、图索引不强制浮点化。Dataset慢速创建Tensor警告不是本次异常原因，未在此修复中改动。已做本地静态检查；修复后服务器重跑仍待回传，不标记通过。
 
 后续服务器反馈：验证执行至梯度检查时，访问backbone.cg.weight触发AttributeError；cg为MLP2，实际参数为cg.linear1.weight。按脚本执行顺序，前向、源路径对照、padding、输入响应及反向传播已越过；参数更新和保存重加载尚未完成。修复检查对象为明确命名的Parameter，保留梯度存在/非零要求，失败时输出参数名。此项属于验证脚本属性访问修复，不改模型或算法。修复后整体服务器验收待回传。
+
+## 服务器上半部分验证通过（用户回传）
+
+2026-10-15：用户回传完整PASS末行：
+
+```text
+PASS: real caches; B=1/unequal lengths; source prediction parity; padding; branch response; gradient/update; state_dict reload. No training performed.
+```
+
+依据当前脚本，此次通过覆盖：真实train缓存中最短/最长两条样本，B=1及不等长批次；冻结原图forward与抽取后路径的预测对照（两者均用ConCat，同权重，atol=1e-5/rtol=1e-4）；状态/积分对照；padding图摘要；图/状态/积分输入响应；反向梯度有限、指定参数梯度存在且非零；融合图投影参数实际更新；内存state_dict保存重加载一致性。
+
+运行沿用此前给出的服务器CPU命令：`python -u tools/validate_upper.py --data mmcas_Twitter --device cpu`，既有xmz_concat环境。预期源码修复版本为e9b5840；本次回传没有单独提供git rev-parse、完整命令、退出码或日志绝对路径，这些仍未独立核实。数据位置按本轮复制方案为data/mmcas_Twitter/train_t10800_s100.pkl；数据文件内容校验和未回传。不将本地文件状态等同于服务器全部文件。
+
+当前结论：①②③④及图/观测两路⑦通过本脚本覆盖的服务器真实缓存验证。运行采用eval模式保留梯度，更新目标为condition平方均值，属于工程诊断；不是训练模式稳定性、任务损失训练或预测效果证据。源对照检验图编码抽取兼容性，不证明原图方法正确或所有ConCat依赖与来源等价。保存重加载为内存流，非磁盘训练检查点恢复。仍有Dataset性能警告，未阻止验证。
+
+后续未完成：粉丝⑤⑥及其⑦；⑩⑪⑫⑬确定性未来预测/标签/训练；⑧或⑨生成路线；严格因果TPP似然与协议审计。本次PASS替代上文对应的“修复后服务器待回传”状态，其余缺口保留。
