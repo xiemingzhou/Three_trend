@@ -1,4 +1,6 @@
-data/
+/data/*
+!/data/.gitkeep
+!/data/README.md
 experiments/
 outputs/
 logs/
