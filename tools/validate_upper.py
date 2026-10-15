@@ -10,14 +10,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from model.spatiotemporal import MMCas
 from model.temporal import NeuralFusionODE
+from model.temporal.concat_neural import NeuralPointProcess
 from model.gnn.gcn import SuperGAT
 from model.trends import GraphObservedEncoder
 from model.utils.datasets import CascadeData, spatiotemporal_events_collate_fn
 from reference_mmcas import MMCas as OriginalMMCas
 
 
-def build(cls):
-    temporal = NeuralFusionODE(cond_dim=100, hidden_dims=[64], cond=True,
+def build(cls, temporal_type='mmcas'):
+    temporal_cls = NeuralPointProcess if temporal_type == 'concat' else NeuralFusionODE
+    temporal = temporal_cls(cond_dim=100, hidden_dims=[64], cond=True,
                                style='gru', otreg_strength=0.1)
     return cls(temporal, SuperGAT(40, 40, 8), SuperGAT(40, 40, 8), 40, 10)
 
@@ -26,6 +28,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', default='Twitter')
     parser.add_argument('--device', default='cpu')
+    parser.add_argument('--temporal', choices=['mmcas', 'concat'], default='concat')
     args = parser.parse_args()
     torch.manual_seed(7)
     device = torch.device(args.device)
@@ -38,9 +41,12 @@ def main():
     long = max(range(len(ds)), key=lengths.__getitem__)
     if lengths[short] == lengths[long]:
         raise ValueError('Need unequal lengths for padding validation')
-    backbone = build(MMCas).to(device)
+    backbone = build(MMCas, args.temporal).to(device)
     original = build(OriginalMMCas).to(device)
-    original.load_state_dict(backbone.state_dict())
+    def align_original():
+        original.load_state_dict({k.replace('.intensity_fn.', '.inten.'): v
+                                  for k, v in backbone.state_dict().items()})
+    align_original()
     encoder = GraphObservedEncoder(backbone).to(device).eval()
     original.eval()
 
@@ -57,7 +63,7 @@ def main():
     # Initialize ActNorm using identical data, then align all parameters/buffers.
     with torch.no_grad():
         encoder(**kwargs([short, long]))
-    original.load_state_dict(backbone.state_dict())
+    align_original()
     for indices in ([short], [short, long]):
         with torch.no_grad():
             out = encoder(**kwargs(indices))
@@ -72,6 +78,17 @@ def main():
         torch.testing.assert_close(out['gate_weights'].sum(-1), torch.ones(len(indices), device=device))
         for value in out.values():
             assert torch.isfinite(value).all()
+        if args.temporal == 'concat':
+            assert out['unvalidated_loglik'].shape == (len(indices),)
+            assert out['pre_hiddens'].shape[0] == len(indices)
+            with torch.no_grad():
+                inputs = kwargs(indices)
+                old_h, old_integral, _ = original.temporal_model.logprob(
+                    inputs['cascade_time_data'], out['spatial_events'], out['node_mask'],
+                    inputs['t0'], inputs['t1'])
+            torch.testing.assert_close(out['h_obs'], old_h, atol=1e-5, rtol=1e-4)
+            torch.testing.assert_close(out['interval_integrals'][:, 0], old_integral,
+                                       atol=1e-5, rtol=1e-4)
     with torch.no_grad():
         single = encoder(**kwargs([short]))
         padded = encoder(**kwargs([short, long]))
@@ -99,7 +116,7 @@ def main():
     saved = io.BytesIO()
     torch.save(encoder.state_dict(), saved)
     saved.seek(0)
-    restored = GraphObservedEncoder(build(MMCas)).to(device).eval()
+    restored = GraphObservedEncoder(build(MMCas, args.temporal)).to(device).eval()
     restored.load_state_dict(torch.load(saved, map_location=device, weights_only=True))
     with torch.no_grad():
         expected = encoder(**kwargs([short, long]))['condition']

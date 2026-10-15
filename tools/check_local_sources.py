@@ -40,6 +40,8 @@ b = method(root / 'model/spatiotemporal.py', 'encode_graph')
 assert [ast.dump(n) for n in a[:-3]] == [ast.dump(n) for n in b[:len(a)-3]]
 assert (root / 'tools/reference_mmcas.py').read_bytes() == (source / 'model/spatiotemporal.py').read_bytes()
 reference = root.parent / 'multitrend_reference.py'
+concat_source = root.parent / 'ConCat-main/ConCat-main/model/temporal/neural.py'
+assert (root / 'model/temporal/concat_neural.py').read_bytes() == concat_source.read_bytes()
 header = '''# Migration manifest
 
 Local MMCas-AAAI sources, no Git metadata. Copyright headers retained; license file not found, status unconfirmed.
@@ -51,7 +53,16 @@ Local MMCas-AAAI sources, no Git metadata. Copyright headers retained; license f
 '''
 (root / 'docs/migration_manifest.md').write_text(
     header + '\n'.join(rows) + '\n\nmultitrend_reference.py SHA256: `' +
-    hashlib.sha256(reference.read_bytes()).hexdigest() + '`\n', encoding='utf-8')
+    hashlib.sha256(reference.read_bytes()).hexdigest() + '`\n\n'
+    '④ added after scope correction: ConCat-main/ConCat-main/model/temporal/neural.py '
+    'copied byte-for-byte to model/temporal/concat_neural.py; SHA256 `' +
+    hashlib.sha256(concat_source.read_bytes()).hexdigest() +
+    '`. MMCas dependencies reused: ConCat container.py/wrappers.py contain unreadable binary bytes, source equivalence unconfirmed; not copied. Readable basic.py dependencies compared byte-for-byte. '
+    'Four-output adapter exposes unvalidated_loglik/pre_hiddens for diagnostics only; '
+    'J=1, normalized observation time unchanged. No likelihood objective enabled.\n', encoding='utf-8')
+for rel in ('model/temporal/basic.py', 'model/diffeq_layers/basic.py',
+            'model/diffeq_layers/__init__.py'):
+    assert (root / rel).read_bytes() == (root.parent / 'ConCat-main/ConCat-main' / rel).read_bytes(), rel
 report = (f'PASS: {parsed} Python files parsed; pre-temporal encoding AST unchanged; '
           'only migrated model/spatiotemporal.py changed; original snapshot identical.\n'
           f'Unchanged legacy GraphWave Python-2 syntax: {failures}\n'

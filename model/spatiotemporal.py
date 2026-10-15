@@ -278,9 +278,18 @@ class MMCas(SpatiotemporalModel):
             cascade_local_data, cascade_global_data, mask, cascade_time_data,
             cascade_user_data, cascade_text_data, cascade_image_data, mask_image_data,
             cascade_label_data, cascade_id_data, cascade_pyG_data, t0, t1)
-        h_obs, integral, _ = self._temporal_logprob(
+        temporal_result = self._temporal_logprob(
             cascade_time_data, encoded['spatial_events'], encoded['node_mask'], t0, t1)
-        return {**encoded, 'h_obs': h_obs, 'interval_integrals': integral[:, None]}
+        h_obs, integral = temporal_result[:2]
+        result = {**encoded, 'h_obs': h_obs, 'interval_integrals': integral[:, None]}
+        if len(temporal_result) == 4:
+            # Source likelihood includes root and whole-observation graph context.
+            # Diagnostic only: not authorized as a causal TPP training objective.
+            result['unvalidated_loglik'] = temporal_result[2]
+            result['pre_hiddens'] = temporal_result[3]
+        elif len(temporal_result) != 3:
+            raise ValueError('Expected MMCas three or ConCat four temporal outputs')
+        return result
 
     def forward(self, cascade_local_data, cascade_global_data, mask, cascade_time_data,
                 cascade_user_data, cascade_text_data, cascade_image_data,

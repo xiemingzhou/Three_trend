@@ -41,3 +41,5 @@ Local MMCas-AAAI sources, no Git metadata. Copyright headers retained; license f
 | `train.py` | `83fb9c5c06e0ee15140acba0b9175f54258997e7e6509392b29ba7e55939d9aa` | unchanged |
 
 multitrend_reference.py SHA256: `12dee94972e6e6d1b637bb69225875cb70af531a085129ba76a26f410aa7958c`
+
+④ added after scope correction: ConCat-main/ConCat-main/model/temporal/neural.py copied byte-for-byte to model/temporal/concat_neural.py; SHA256 `b59db60f28a5c9a5c1481c342d7b2244fbf7e1a150e62d0a96b4a0e8122cb6a6`. MMCas dependencies reused: ConCat container.py/wrappers.py contain unreadable binary bytes, source equivalence unconfirmed; not copied. Readable basic.py dependencies compared byte-for-byte. Four-output adapter exposes unvalidated_loglik/pre_hiddens for diagnostics only; J=1, normalized observation time unchanged. No likelihood objective enabled.
