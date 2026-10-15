@@ -60,9 +60,19 @@ def main():
                  'cascade_time_data', 'cascade_user_data', 'cascade_text_data',
                  'cascade_image_data', 'mask_image_data', 'cascade_label_data',
                  'cascade_id_data', 'cascade_pyG_data')
-        values = [v.to(device) if torch.is_tensor(v) else copy.deepcopy(v) for v in batch]
-        return dict(zip(names, values), t0=torch.tensor([0.], device=device),
-                    t1=torch.tensor([1.], device=device))
+        # Original train.py casts model inputs to float32 before forward.
+        # Cached NumPy structural features may be float64; moving device alone
+        # preserves that dtype and fails at the first float32 linear layer.
+        feature_names = {'cascade_local_data', 'cascade_global_data',
+                         'cascade_time_data', 'cascade_user_data',
+                         'cascade_text_data', 'cascade_image_data'}
+        model_dtype = next(backbone.parameters()).dtype
+        values = [v.to(device=device, dtype=model_dtype) if name in feature_names
+                  else v.to(device) if torch.is_tensor(v) else copy.deepcopy(v)
+                  for name, v in zip(names, batch)]
+        return dict(zip(names, values),
+                    t0=torch.tensor([0.], device=device, dtype=model_dtype),
+                    t1=torch.tensor([1.], device=device, dtype=model_dtype))
 
     # Initialize ActNorm using identical data, then align all parameters/buffers.
     with torch.no_grad():
