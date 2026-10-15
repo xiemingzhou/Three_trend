@@ -85,11 +85,67 @@ def survey(obj, root_users, max_depth=4, samples=2, max_nodes=70, key_limit=1000
             'interpretation': 'Sampled structure only. Key intersections are candidates, not confirmed user matches or dataset coverage. Tuple positions, array channels, time units/timezones and available_time require producer metadata.'}
 
 
+def detailed_parts(data, root_users):
+    if not isinstance(data, (tuple, list)) or len(data) != 3:
+        raise ValueError('--details expects a three-part container; field semantics remain unconfirmed')
+    parts = []
+    for index, value in enumerate(data):
+        entry = {'part': index, 'structure': survey(value, set(), max_depth=3,
+                                                   samples=3, max_nodes=55, key_limit=12)}
+        if isinstance(value, dict) and index in (1, 2):
+            hits = []
+            examples = []
+            for uid in sorted(root_users):
+                candidates = [uid]
+                if uid.isdecimal() and str(int(uid)) == uid:
+                    candidates.append(int(uid))
+                found = [key for key in candidates if key in value]
+                if found:
+                    hits.append(uid)
+                    if len(examples) < 3:
+                        examples.append({'root_user_id': uid,
+                                         'matching_key_types': [type(k).__name__ for k in found],
+                                         'value': survey(value[found[0]], set(), max_depth=3,
+                                                         samples=6, max_nodes=35, key_limit=12)})
+            entry['exact_reference_root_key_lookup'] = {
+                'checked_unique_authors': len(root_users), 'matched_unique_authors': len(hits),
+                'matched_author_examples': hits[:8], 'matched_value_examples': examples,
+                'note': 'All reference authors checked by exact string/integer keys; identity namespace and field meanings still need confirmation'}
+        if index == 0 and isinstance(value, dict):
+            candidate_roots = set()
+            valid = invalid = 0
+            examples = []
+            for key, events in value.items():
+                if (not isinstance(events, (list, tuple)) or not events
+                        or not isinstance(events[0], (list, tuple)) or len(events[0]) != 6
+                        or id_text(events[0][0]) != id_text(key)
+                        or id_text(events[0][1]) is None):
+                    invalid += 1
+                    continue
+                valid += 1
+                candidate_roots.add(id_text(events[0][1]))
+                if len(examples) < 3:
+                    examples.append({'cascade_key_raw': str(key),
+                                     'candidate_root_user_raw': str(events[0][1]),
+                                     'candidate_publish_time_raw': str(events[0][2]),
+                                     'root_position_5': survey(events[0][5], set(),
+                                                               max_depth=2, max_nodes=15)})
+            entry['candidate_mmcas_root_schema'] = {
+                'valid_cascades': valid, 'invalid_cascades': invalid,
+                'unique_candidate_root_authors': len(candidate_roots),
+                'reference_author_overlap': len(candidate_roots & root_users),
+                'examples': examples, 'note': 'MMCas-like positional interpretation is a hypothesis, not producer-verified schema'}
+        parts.append(entry)
+    return parts
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--file', type=Path, required=True)
     parser.add_argument('--reference', type=Path, required=True,
                         help='Original MMCas raw datasets.pkl, not train feature cache')
+    parser.add_argument('--details', action='store_true',
+                        help='Inspect all three parts independently and look up all reference author IDs')
     args = parser.parse_args()
     roots, reference = reference_info(args.reference)
     print(f'Loading {args.file} ({args.file.stat().st_size} bytes); pickle loads the whole file into RAM', flush=True)
@@ -97,6 +153,8 @@ def main():
         data = pickle.load(handle)
     report = {'file': str(args.file), 'bytes': args.file.stat().st_size,
               'reference': reference, **survey(data, roots)}
+    if args.details:
+        report['detailed_parts'] = detailed_parts(data, roots)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
