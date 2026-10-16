@@ -1,5 +1,15 @@
 # 已确认范围与接口
 
+## 当前⑫实施范围与时间任务确认（2026-10-16）
+
+用户确认当前To=10800、Tp暂按86400、K=6等宽未来箱、边界归前箱，授权先完成⑫。完整边界[10800,23400,36000,48600,61200,73800,86400]秒，每箱3.5小时；t=To仍属观测，t=Tp计末箱。此次确认替代以下历史“时间任务仅验收/未确定”状态，用于当前标签构建；不改变以往验收的性质。参数仍可显式调整，改变时生成新sidecar并核对模型网格。
+
+data_processing/future_labels.py独立构建raw-ID标签，源窗口语义沿用MMCas.gen_emb；完整事件、排除根帖、重复用户按事件计数，重复事件ID报错。future_bin_counts/future_increment/future_cumulative保存原始整数；source SHA/bytes、config/hash和采集完备性未确认的限制一并保存。工具拒绝覆盖已有输出，可核对原global映射所有ID/划分/旧总量。
+
+FutureTargetData包装同源FollowerCascadeData，核对原始SHA、To、级联/根作者、完整观测数及旧未来总量，不重新划分、不按行拼接。future_collate_fn将int64目标单独放在targets（[B,K]/[B]/[B,K]），从model_inputs移除legacy标签；不新增预测字段或训练行为。expected_config必填，必须与任务一致。真实标签虽可用于后续⑨后验，本轮不运行真实后验训练。
+
+本地27项纯数据测试通过；原38条真实事件独立重数通过，未来602次、观测250次转发。实际旧global映射/图/粉丝三个划分及torch collate待服务器验收，见future_labels_runbook.md。⑪⑬未实施，现有模型及train.py不变。
+
 ## 当前⑨实施范围（2026-10-16）
 
 用户确认保留①—⑦/⑩，新增VNOIP先验/后验及未来ODE分箱支路。model/variational.py和model/utils/observed_curve.py新增；现有上半部分及⑩文件不变。build_variational_model要求future_bins、future_edges(tau右边界)与prediction_seconds显式配置，observation_seconds默认10800。验证K=6、Tp=86400及等宽网格仅为工程配置，正式任务尚未冻结。

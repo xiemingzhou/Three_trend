@@ -98,6 +98,12 @@ Explicit adaptations: current graph/ConCat/follower condition replaces source sp
 '''
 vnoip_hashes = '\n'.join(f'- VNOIP `{rel}` SHA256: `{hashlib.sha256((vnoip_source / rel).read_bytes()).hexdigest()}`'
                          for rel in ('spatiotemporal_neural.py', 'mlp.py', 'TransformerBlock.py'))
+labels_note = '''
+
+⑫ data_processing/future_labels.py is new pure-Python target preprocessing, sourced semantically from MMCas gen_emb.py::get_max_photo_and_global_graph_and_label (To < relative_seconds <= Tp, root excluded) and the guide's future-bin definitions. The user now confirms To=10800, Tp=86400, K=6 equal-width bins with internal boundaries assigned to the earlier bin; this supersedes earlier validation-only time-grid notes for current label construction, not past experiment claims. Counts include all supplied repost records regardless of graph max_seq and count repeated users per event; duplicate event IDs fail instead of silently deduplicating/counting twice. No future user attributes are read. Targets are raw integers; no legacy seq/cum_seq transform is copied.
+
+⑫ sidecars are keyed by precise raw cascade IDs and store source SHA256/bytes, full edge config/hash, per-bin counts, future increment, target cumulative sequence and recorded-data coverage limitation. FutureLabelIndex checks source/task identity and count invariants; optional original global-cache audit checks every mapped split/cache ID and legacy total. model/utils/future_data.py wraps the already aligned follower dataset without changing splits; int64 targets live only under batch['targets'], legacy cascade_label_data is removed from model_inputs. prepare_future_labels.py never overwrites an existing output. validate_future_labels.py independently recounts all raw intervals and optionally validates all train/valid/test graph/follower joins. Existing ①—⑦/⑨/⑩ and train.py are unchanged. Target totals/cumulative are supervision, not ⑪ prediction outputs or ⑬ training. Raw events cannot establish complete collection through Tp, and no new split or full-Twitter graph cache is generated.
+'''
 (root / 'docs/migration_manifest.md').write_text(
     header + '\n'.join(rows) + '\n\nmultitrend_reference.py SHA256: `' +
     hashlib.sha256(reference.read_bytes()).hexdigest() + '`\n\n'
@@ -107,7 +113,7 @@ vnoip_hashes = '\n'.join(f'- VNOIP `{rel}` SHA256: `{hashlib.sha256((vnoip_sourc
     '`. MMCas dependencies reused: ConCat container.py/wrappers.py contain unreadable binary bytes, source equivalence unconfirmed; not copied. Readable basic.py dependencies compared byte-for-byte. '
     'Four-output adapter exposes unvalidated_loglik/pre_hiddens for diagnostics only; '
     'J=1, normalized observation time unchanged. No likelihood objective enabled.\n' + vnoip_note
-    + '\n' + vnoip_hashes + '\n', encoding='utf-8')
+    + '\n' + vnoip_hashes + '\n' + labels_note, encoding='utf-8')
 for rel in ('model/temporal/basic.py', 'model/diffeq_layers/basic.py',
             'model/diffeq_layers/__init__.py'):
     assert (root / rel).read_bytes() == (root.parent / 'ConCat-main/ConCat-main' / rel).read_bytes(), rel
