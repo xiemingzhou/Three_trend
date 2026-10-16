@@ -1,14 +1,15 @@
-"""Step ⑩ only: deterministic K-bin outputs from an observed condition."""
+"""⑩ deterministic K-bin head and ⑪ count-space prediction readout."""
 import torch
 from torch import nn
 from torch.nn import functional as F
+from .prediction import summarize_bins
 
 
 class DeterministicFutureHead(nn.Module):
     """Extracted from multitrend_reference.MultiTrendHead.future, lines 77-93.
 
     Returns real nonnegative bin predictions, not rounded integer counts.
-    K must be provided; future time edges/labels/loss are configured later.
+    K must be provided and match the separately configured task labels.
     """
     def __init__(self, future_bins, hidden=64):
         super().__init__()
@@ -31,7 +32,7 @@ class DeterministicFutureHead(nn.Module):
 
 
 class DeterministicTrendModel(nn.Module):
-    """Observed encoder -> independent K-bin head; no totals or training loss."""
+    """Observed encoder -> K-bin head -> parameter-free total/cumulative."""
     def __init__(self, encoder, future_bins):
         super().__init__()
         self.encoder = encoder
@@ -48,7 +49,7 @@ class DeterministicTrendModel(nn.Module):
         inputs['cascade_label_data'] = None
         inputs.setdefault('cascade_id_data', None)
         encoded = self.encoder(**inputs)
-        return {**encoded, 'bins': self.head(encoded['condition'])}
+        return {**encoded, **summarize_bins(self.head(encoded['condition']))}
 
     def predict(self, **observed_inputs):
         return self(**observed_inputs)

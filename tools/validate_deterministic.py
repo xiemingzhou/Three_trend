@@ -65,7 +65,7 @@ def head_checks(device, configured_k):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--future-bins', type=int, required=True, help='Explicit K; validation value is not task binning approval')
+    parser.add_argument('--future-bins', type=int, required=True, help='Explicit K; current confirmed task uses K=6')
     parser.add_argument('--graph-data', default='mmcas_Twitter')
     parser.add_argument('--follower-cache', type=Path, required=True)
     parser.add_argument('--global-cache', type=Path, required=True)
@@ -105,7 +105,9 @@ def main():
             out = model.predict(**batch(indices))
             assert out['bins'].shape == (len(indices), args.future_bins)
             assert (out['bins'] >= 0).all() and torch.isfinite(out['bins']).all()
-            assert 'total' not in out and 'cumulative_increment' not in out
+            assert out['total'].shape == (len(indices),)
+            torch.testing.assert_close(out['total'], out['bins'].sum(-1))
+            torch.testing.assert_close(out['cumulative_increment'], out['bins'].cumsum(-1))
         baseline = model.predict(**batch([short, long]))
         poisoned = batch([short, long])
         poisoned['cascade_label_data'] = object()
@@ -152,13 +154,13 @@ def main():
         torch.testing.assert_close(model.predict(**batch([short, long]))['bins'],
                                    restored.predict(**batch([short, long]))['bins'], atol=1e-5, rtol=1e-4)
     report = {'status': 'PASS', 'step': '10', 'future_bins': args.future_bins,
-              'future_bins_role': 'explicit validation configuration; formal future edges/labels not defined',
+              'future_bins_role': 'explicit configuration; confirmed task K=6, To=10800, Tp=86400 equal-width',
               'torch': torch.__version__, 'device': str(device),
               'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
               'graph_data': args.graph_data, 'joined_cascades': len(ds),
               'checked_raw_ids': [ds.rows[i]['raw_cascade_id'] for i in (short, long)],
               'source': ds.source, 'task_training': False,
-              'total_or_cumulative_implemented': False,
+              'total_or_cumulative_implemented': True,
               'evidence': 'source-weight parity; hand softplus; B=1/unequal graph lengths; no target dependency; follower response; encoder unchanged; diagnostic gradient/update; disk reload'}
     (run_dir / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(report, ensure_ascii=False, indent=2))

@@ -1,5 +1,11 @@
 # 进度与证据
 
+## ⑪本轮状态（2026-10-16）
+
+新增无参数共享sum/cumsum读出，对应参考MultiTrendHead表达式；⑨⑩模型返回total和cumulative_increment，⑨保留同次采样汇总；未改变原bins、编码器、源网络参数结构、标签或train.py。旧⑨⑩脚本同步检查新增字段，⑫报告字段改为prediction_summary_checked=false以限定数据验收范围。⑬未接入。
+
+本地语法/来源检查通过60个Python文件，⑪sum/cumsum表达式与参考AST一致，静态报告见local_static_check.txt；既有27项纯数据测试通过。无torch/PyG/torchdiffeq，本轮手算值/梯度、真实两路线与重加载数值脚本尚未执行，不能标为数值PASS。服务器使用已验收⑫config/同源数据，通过prediction_summary_runbook.md运行，无需重做原MMCas训练或数据预处理。
+
 ## ⑫本轮状态（2026-10-16）
 
 用户确认当前To=3小时、Tp=根帖后24小时、K=6等宽未来箱、边界归前箱，授权先实施⑫。新增完整原始事件标签sidecar及图/粉丝数据适配器，未改既有模型、train.py或数据划分。标签独立保留整数分箱/总量/累计，来源SHA与时间配置核对，旧标签仅作一致性审计，不进入模型输入。

@@ -229,7 +229,9 @@ def integration_checks(args, device):
         for selected in (indices[:1], indices):
             result = model.predict(**batch(selected), noise=noise[:, :len(selected)])
             assert result['bins'].shape == (len(selected), args.future_bins)
-            assert 'total' not in result and 'cumulative_increment' not in result
+            assert result['total'].shape == (len(selected),)
+            torch.testing.assert_close(result['total'], result['bins'].sum(-1))
+            torch.testing.assert_close(result['cumulative_increment'], result['bins'].cumsum(-1))
         baseline = model.predict(**batch(indices), noise=noise)
         poisoned = batch(indices)
         poisoned['cascade_label_data'] = object()
@@ -268,7 +270,7 @@ def integration_checks(args, device):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--future-bins', type=int, required=True)
-    parser.add_argument('--prediction-seconds', type=float, required=True, help='Explicit Tp; validation setting only')
+    parser.add_argument('--prediction-seconds', type=float, required=True, help='Explicit Tp; current confirmed task uses 86400')
     parser.add_argument('--observation-seconds', type=float, default=10800)
     parser.add_argument('--future-edges', type=float, nargs='+', help='Explicit tau right edges; otherwise uniform validation grid')
     parser.add_argument('--graph-data')
@@ -311,7 +313,7 @@ def main():
               'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
               'future_bins': args.future_bins, 'tau_edges': args.edges,
               'observation_seconds': args.observation_seconds, 'prediction_seconds': args.prediction_seconds,
-              'time_config_role': 'validation only; formal future labels/grid not approved',
+              'time_config_role': 'explicit configuration; confirmed task To=10800, Tp=86400, K=6 equal-width',
               'graph_integration': integration, 'task_training': False,
               'real_future_labels': False, 'synthetic_posterior_diagnostic': True,
               'evidence': 'source network/attention parity; independent tail quadrature; B=1/batch; irregular edges; padding; prior-only prediction; posterior target response; hand Gaussian KL; count inverse/differences; adjoint gradients/update; fixed-noise disk reload'}

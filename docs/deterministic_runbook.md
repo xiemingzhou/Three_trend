@@ -1,5 +1,7 @@
 # ⑩确定性未来分箱预测头
 
+后续⑪接口更新：模型保留bins，新增total[B]和cumulative_increment[B,K]，独立head计算不变；旧验收结果对应当时代码，以下“不输出总量”描述为⑩阶段历史边界。当前K=6/To=10800/Tp=86400等宽已由用户确认用于⑫，⑪命令见prediction_summary_runbook.md。
+
 2026-10-16用户已回传本页服务器PASS，源码ea2421f，K=6仅验证配置；报告outputs/deterministic_validation_10ewgopj/report.json。文档更新无需重跑。正式未来箱边界、标签及任务训练仍未定义。
 
 本轮只实现condition[B,H] -> Linear/GELU/Linear/Softplus -> bins[B,K]。来源为multitrend_reference.py的MultiTrendHead.future及输出非负化；计算不变，抽成独立模块。三路编码器固定ConCat，已有①—⑦不修改。暂不输出total/cumulative_increment，不构造未来标签、不改train.py或任务损失。

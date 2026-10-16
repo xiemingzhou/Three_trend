@@ -15,6 +15,7 @@ from torchdiffeq import odeint_adjoint
 
 from .vnoip_source.mlp import MLP
 from .vnoip_source.TransformerBlock import TransformerBlock
+from .prediction import summarize_bins
 
 
 def positive_integer(value, name):
@@ -194,7 +195,7 @@ class VariationalFutureHead(nn.Module):
             differences.clamp_min(0) * math.log(2))
         if not torch.isfinite(counts).all() or not torch.isfinite(bins).all():
             raise FloatingPointError('Future count inverse transform overflow; trajectory is not usable')
-        return {'bins': bins, 'log_cumulative': log_count,
+        return {**summarize_bins(bins), 'log_cumulative': log_count,
                 'trajectory_counts': counts, 'latent_trajectory': latent.transpose(0, 1)}
 
     def forward(self, condition, observed_curve, observed_valid, *, num_samples=1, noise=None):
@@ -205,7 +206,9 @@ class VariationalFutureHead(nn.Module):
             raise ValueError('Prediction noise must be [num_samples,B,H]')
         paths = [self._solve(prior, None if noise is None else noise[i]) for i in range(num_samples)]
         samples = {key: torch.stack([p[key] for p in paths]) for key in paths[0]}
-        return {'bins': samples['bins'].mean(0), 'samples_bins': samples['bins'],
+        return {**summarize_bins(samples['bins'].mean(0)), 'samples_bins': samples['bins'],
+                'sample_total': samples['total'],
+                'sample_cumulative_increment': samples['cumulative_increment'],
                 'sample_log_cumulative': samples['log_cumulative'],
                 'sample_trajectory_counts': samples['trajectory_counts'],
                 'sample_latent_trajectory': samples['latent_trajectory'],

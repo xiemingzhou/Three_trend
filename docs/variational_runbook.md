@@ -1,5 +1,7 @@
 # ⑨VNOIP未来轨迹适配与验收
 
+后续⑪接口更新：先验预测及内部先验/后验path新增total/cumulative_increment，同次采样还返回sample_total/sample_cumulative_increment；原分箱和ODE计算不变，state_dict结构不变。以下“⑪未实施”是⑨阶段历史范围，当前验收见prediction_summary_runbook.md。⑫真实标签已验收，真实任务训练仍未开始。
+
 本轮实现⑨模块及与①—⑦的接入，保留⑩作为并列基线。没有构造⑫真实未来标签、没有实现⑬任务训练、没有新增⑪总量接口。variational_terms仅暴露⑨必要的分项损失，用合成标签检查后验机制和梯度，不表示真实预测任务已训练。train.py仍是历史MMCas基线。
 
 2026-10-16服务器验收：用户回传dbb8bd430595a2f384a24d41ae687564ce3f8b53、torch 2.7.1+cu128、CPU，组件及真实图集成PASS；同源图对齐27条，神经检查2条。报告outputs/variational_validation_rdexmc1s/report.json。后验使用合成标签，real_future_labels=false、task_training=false。K=6/Tp=86400/等宽网格仍仅作验收配置。此次仅记录结果，无需重跑。

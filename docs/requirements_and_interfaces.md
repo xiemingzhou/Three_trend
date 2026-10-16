@@ -1,5 +1,13 @@
 # 已确认范围与接口
 
+## 当前⑪实施范围（2026-10-16）
+
+用户确认先简述下一步后开始移植，按前述建议实施⑪，⑬不接入。共享summarize_bins提取参考sum/cumsum，保持bins、梯度、dtype/device，无新参数或buffer。⑨⑩模型新增total[B]和cumulative_increment[B,K]；未来累计从To开始，不含观测基数、不额外逆log、不四舍五入。⑩独立head仍返回原tensor。
+
+⑨保留原采样分箱，另返回sample_total[M,B]和sample_cumulative_increment[M,B,K]；点预测基于原始计数空间样本均值，同一次采样产生所有汇总字段。内部prior_path/posterior_path也包含total/cumulative_increment，原K+1轨迹诊断不变。⑨先验/后验/ODE计算和损失分项不变。旧state_dict结构不变，重加载验证固定noise。
+
+本轮时间任务来自已验收⑫标签config（To=10800/Tp=86400/K=6等宽、边界归前），不新建时间配置。旧⑨⑩验收脚本的“总量字段不存在”断言改为一致性检查；⑫脚本用prediction_summary_checked=false明确只验证数据、不检查预测汇总。以下历史“⑪未实现”状态由本节替代。服务器⑪数值验收待回传，命令见prediction_summary_runbook.md；未接任务损失或真实标签训练。
+
 ## 当前⑫实施范围与时间任务确认（2026-10-16）
 
 用户确认当前To=10800、Tp暂按86400、K=6等宽未来箱、边界归前箱，授权先完成⑫。完整边界[10800,23400,36000,48600,61200,73800,86400]秒，每箱3.5小时；t=To仍属观测，t=Tp计末箱。此次确认替代以下历史“时间任务仅验收/未确定”状态，用于当前标签构建；不改变以往验收的性质。参数仍可显式调整，改变时生成新sidecar并核对模型网格。

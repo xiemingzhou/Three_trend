@@ -138,7 +138,7 @@ def main():
               'config': index.config, 'config_sha256': payload['config_sha256'], 'summary': payload['summary'],
               'independent_recount': recount, 'legacy_audit': legacy, 'graph_integration': integration,
               'coverage': payload['coverage'], 'real_future_labels': True, 'task_training': False,
-              'prediction_total_or_cumulative_implemented': False}
+              'prediction_summary_checked': False}
     Path('outputs').mkdir(exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix='future_labels_validation_', dir='outputs'))
     (run_dir / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

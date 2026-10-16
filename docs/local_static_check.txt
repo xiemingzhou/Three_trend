@@ -1,4 +1,5 @@
-PASS: 58 Python files parsed; pre-temporal encoding AST unchanged; only migrated model/spatiotemporal.py changed; original snapshot identical.
+PASS: 60 Python files parsed; pre-temporal encoding AST unchanged; only migrated model/spatiotemporal.py changed; original snapshot identical.
 Unchanged legacy GraphWave Python-2 syntax: [('graphwave/utils/function_utils.py', 14, "Missing parentheses in call to 'print'. Did you mean print(...)?")]
 VNOIP source snapshots byte-identical; ODE network construction AST-identical.
+Step 11 sum/cumsum expressions AST-identical to multitrend_reference.
 This command checks syntax/provenance only; numerical evidence is reported separately.

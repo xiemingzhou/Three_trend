@@ -1,12 +1,14 @@
 # Three_trend
 
-⑫已新增真实未来分箱标签sidecar、来源/总量审计和图/粉丝目标适配器。当前用户确认To=10800、Tp=86400、K=6等宽未来箱，内部边界归前箱；每未来箱3.5小时。本地原38条全记录标签独立重数通过（未来转发602），用户已回传145322b服务器旧总量及全部train/valid/test接入PASS（27/6/5，共38条）；详见[⑫标签验收说明](docs/future_labels_runbook.md)。⑪预测汇总与⑬训练未实施。
+⑪已新增共享预测汇总：⑨⑩模型均输出total[B]（未来新增总量）及cumulative_increment[B,K]（从To开始的累计新增）。⑨另有同次采样的sample_total[M,B]/sample_cumulative_increment[M,B,K]；原bins和模型参数结构不变。服务器数值验收待执行，见[⑪统一输出验收](docs/prediction_summary_runbook.md)。⑬任务训练未实施。
+
+⑫已新增真实未来分箱标签sidecar、来源/总量审计和图/粉丝目标适配器。当前用户确认To=10800、Tp=86400、K=6等宽未来箱，内部边界归前箱；每未来箱3.5小时。本地原38条全记录标签独立重数通过（未来转发602），用户已回传145322b服务器旧总量及全部train/valid/test接入PASS（27/6/5，共38条）；详见[⑫标签验收说明](docs/future_labels_runbook.md)。
 
 ⑨已新增VNOIP适配生成器：`from model.variational import build_variational_model`。复用固定ConCat三路编码器，保留先验/后验、ODE及分项变分损失；预测仅用先验，输出非负未来分箱增量。K、未来tau边界和Tp显式配置，不代替⑫标签与⑬任务训练。源码/边界及服务器验收命令见[⑨验收说明](docs/variational_runbook.md)。用户已回传dbb8bd4服务器CPU组件及真实图集成PASS；⑩保留为并列基线。
 
-当前阶段：①—⑦、⑨及⑩在原MMCas真实图样例上已贯通并通过服务器集成检查；新Twitter全量粉丝分箱及组件检查也已通过。⑫标签构建见上节，⑪预测总量/累计和⑬任务训练仍未实现。先前神经图集成检查对齐27条训练样例并选2条不等长样例，不代表新Twitter全量图模型或任务训练已完成。此前⑨⑩的K=6/Tp=86400仅作验收；当前用户已确认其用于⑫任务划分。
+当前阶段：①—⑦、⑨及⑩在原MMCas真实图样例上已贯通并通过服务器集成检查；新Twitter全量粉丝分箱及组件检查也已通过。⑫标签接入已验收，⑪数值检查待回传，⑬任务训练仍未实现。先前神经图集成检查对齐27条训练样例并选2条不等长样例，不代表新Twitter全量图模型或任务训练已完成。此前⑨⑩的K=6/Tp=86400仅作验收；当前用户已确认其用于⑫任务划分。
 
-⑩入口：`from model.future import build_deterministic_model`，调用`build_deterministic_model(future_bins=K)`；K必填，本轮验证暂用6。输出增加非负`bins[B,K]`，不含总量和累计。服务器命令见[⑩验收说明](docs/deterministic_runbook.md)。
+⑩入口：`from model.future import build_deterministic_model`，调用`build_deterministic_model(future_bins=K)`；K必填，当前任务K=6。保留非负`bins[B,K]`，⑪追加总量和累计输出。服务器命令见[⑩验收说明](docs/deterministic_runbook.md)。
 
 粉丝本轮数据定义、来源与分步服务器命令见[⑤⑥⑦运行说明](docs/follower_runbook.md)。先处理当前新Twitter粉丝数据，再用原38条样例的同源数据验三路图接入，不能混拼两批级联。`build_upper_encoder(include_follower=True)`构建三路，默认False保留两路消融；时间支路均固定ConCat。
 
