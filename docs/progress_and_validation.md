@@ -1,5 +1,9 @@
 # 进度与证据
 
+## ⑨本轮状态（2026-10-16）
+
+已实现VNOIP适配：完整观测数量曲线+既有三路条件、先验/后验高斯初态、ODE未来对数累计轨迹、逆变换与非负分箱、四项未加权变分机制损失。①—⑦/⑩源码不变；未新增真实未来标签或任务训练。源MLP/注意力按字节保留，ODE网络AST一致，其余语义/数值适配显式记录。静态来源检查通过53个Python文件，原有10项粉丝纯数据测试通过。本地缺torch/torchdiffeq，隔离依赖下载未完成，尚未执行本轮数值脚本；服务器验收待回传，命令见variational_runbook.md。K=6/Tp=86400/等宽未来箱仅验收设置。
+
 2026-10-15，本地 Windows。
 
 已实现：独立研究副本；MMCas.encode_graph/encode_observed；有效节点平均摘要；GraphObservedFusion/GraphObservedEncoder。原 MMCas.forward 委托新编码入口后仍使用原单值预测头，作为兼容基线。时间源码和图卷积源码原样保留。

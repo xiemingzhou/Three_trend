@@ -1,3 +1,4 @@
-PASS: 46 Python files parsed; pre-temporal encoding AST unchanged; only migrated model/spatiotemporal.py changed; original snapshot identical.
+PASS: 53 Python files parsed; pre-temporal encoding AST unchanged; only migrated model/spatiotemporal.py changed; original snapshot identical.
 Unchanged legacy GraphWave Python-2 syntax: [('graphwave/utils/function_utils.py', 14, "Missing parentheses in call to 'print'. Did you mean print(...)?")]
-No numerical runtime checks: torch/PyG/torchdiffeq unavailable locally.
+VNOIP source snapshots byte-identical; ODE network construction AST-identical.
+This command checks syntax/provenance only; numerical evidence is reported separately.

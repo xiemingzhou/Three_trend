@@ -1,5 +1,7 @@
 # Three_trend
 
+⑨已新增VNOIP适配生成器：`from model.variational import build_variational_model`。复用固定ConCat三路编码器，保留先验/后验、ODE及分项变分损失；预测仅用先验，输出非负未来分箱增量。K、未来tau边界和Tp显式配置，不代替⑫标签与⑬任务训练。源码/边界及服务器验收命令见[⑨验收说明](docs/variational_runbook.md)。本轮服务器数值验收待回传；⑩保留为并列基线。
+
 当前阶段：①—⑦及⑩在原MMCas真实图样例上已贯通并通过服务器集成检查；新Twitter全量粉丝分箱及组件检查也已通过。⑪总量/累计、⑫未来标签和⑬任务训练仍未实现。图集成检查对齐27条训练样例并选2条不等长样例，不代表新Twitter全量图模型或任务训练已完成。K=6仅作⑩验证配置。
 
 ⑩入口：`from model.future import build_deterministic_model`，调用`build_deterministic_model(future_bins=K)`；K必填，本轮验证暂用6。输出增加非负`bins[B,K]`，不含总量和累计。服务器命令见[⑩验收说明](docs/deterministic_runbook.md)。

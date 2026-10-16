@@ -63,6 +63,16 @@ head_return = next(n.value for n in class_method(root / 'model/future.py', 'Dete
 assert ast.dump(reference_bins) == ast.dump(head_return)
 concat_source = root.parent / 'ConCat-main/ConCat-main/model/temporal/neural.py'
 assert (root / 'model/temporal/concat_neural.py').read_bytes() == concat_source.read_bytes()
+vnoip_source = root.parent / 'VNOIP-main/VNOIP-main/model'
+assert (root / 'tools/reference_vnoip.py').read_bytes() == (vnoip_source / 'spatiotemporal_neural.py').read_bytes()
+for rel in ('mlp.py', 'TransformerBlock.py'):
+    assert (root / 'model/vnoip_source' / rel).read_bytes() == (vnoip_source / rel).read_bytes()
+def ode_networks(path, cls):
+    return [ast.dump(n.value) for n in class_method(path, cls, '__init__').body
+            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Attribute)
+                and t.attr in ('dec_net', 'hidden_net') for t in n.targets)]
+assert ode_networks(vnoip_source / 'spatiotemporal_neural.py', 'ODEFunc') == ode_networks(
+    root / 'model/variational.py', 'FutureODEFunc')
 header = '''# Migration manifest
 
 Local MMCas-AAAI sources, no Git metadata. Copyright headers retained; license file not found, status unconfirmed.
@@ -78,6 +88,16 @@ Local MMCas-AAAI sources, no Git metadata. Copyright headers retained; license f
 | Source relative to MMCas-AAAI | SHA256 before migration | Action |
 |---|---|---|
 '''
+vnoip_note = '''
+
+⑨ model/variational.py is a VNOIP adaptation, not a full source reproduction. Byte-identical MLP and TransformerBlock snapshots are under model/vnoip_source; tools/reference_vnoip.py is the untouched full source snapshot (import only via AST extraction in validation). ODE hidden/decoder network constructions are AST-identical. Source Gaussian scale mapping .1+.9*sigmoid, reparameterized prior/posterior sampling, Gaussian KL(q||p), symmetric terminal softmax KL, and both log-trajectory reconstruction terms retained. No detached teacher is claimed.
+
+Explicit adaptations: current graph/ConCat/follower condition replaces source spatiotemporal representation; full observed repost-count/time curves replace truncated mask cumsum (root excluded); key-valid attention adapter fixes source hard-coded CUDA/causal masking while leaving the no-mask computation identical; condition projection added, original spatial aggregation/dual time encoder/scalar total predictor omitted. Posterior encodes observed+true-future total count curves in t/Tp; ODE starts at To with zero log2(1+future cumulative count), integrates tau=(t-To)/(Tp-To), then inverse transforms and differences into count-space bins. This changes source full-lifetime trajectory semantics and is recorded as an algorithm adaptation. Stable truncated-normal mean uses erfcx and a 32-level tail continued fraction instead of the source epsilon denominator; ODE derivative shape fixed to [B,1]. Only <=1e-6 negative log increments from solver roundoff are clipped, larger decreases/overflow raise errors. Original cum_seq preprocessing is not copied.
+
+⑨ prediction is prior-only in both train/eval mode; sampling remains stochastic under eval. Explicit fixed noise is supported for reproducible validation. K, future tau edges and Tp are mandatory; To=10800 is a configurable existing observation default. Loss components are exposed separately for synthetic mechanism checks, not connected to a ⑬ task trainer or real ⑫ labels. No ⑪ total output is added. Prior samples are averaged in count space. Existing ①—⑦/⑩ files remain unchanged.
+'''
+vnoip_hashes = '\n'.join(f'- VNOIP `{rel}` SHA256: `{hashlib.sha256((vnoip_source / rel).read_bytes()).hexdigest()}`'
+                         for rel in ('spatiotemporal_neural.py', 'mlp.py', 'TransformerBlock.py'))
 (root / 'docs/migration_manifest.md').write_text(
     header + '\n'.join(rows) + '\n\nmultitrend_reference.py SHA256: `' +
     hashlib.sha256(reference.read_bytes()).hexdigest() + '`\n\n'
@@ -86,13 +106,15 @@ Local MMCas-AAAI sources, no Git metadata. Copyright headers retained; license f
     hashlib.sha256(concat_source.read_bytes()).hexdigest() +
     '`. MMCas dependencies reused: ConCat container.py/wrappers.py contain unreadable binary bytes, source equivalence unconfirmed; not copied. Readable basic.py dependencies compared byte-for-byte. '
     'Four-output adapter exposes unvalidated_loglik/pre_hiddens for diagnostics only; '
-    'J=1, normalized observation time unchanged. No likelihood objective enabled.\n', encoding='utf-8')
+    'J=1, normalized observation time unchanged. No likelihood objective enabled.\n' + vnoip_note
+    + '\n' + vnoip_hashes + '\n', encoding='utf-8')
 for rel in ('model/temporal/basic.py', 'model/diffeq_layers/basic.py',
             'model/diffeq_layers/__init__.py'):
     assert (root / rel).read_bytes() == (root.parent / 'ConCat-main/ConCat-main' / rel).read_bytes(), rel
 report = (f'PASS: {parsed} Python files parsed; pre-temporal encoding AST unchanged; '
           'only migrated model/spatiotemporal.py changed; original snapshot identical.\n'
           f'Unchanged legacy GraphWave Python-2 syntax: {failures}\n'
-          'No numerical runtime checks: torch/PyG/torchdiffeq unavailable locally.\n')
+          'VNOIP source snapshots byte-identical; ODE network construction AST-identical.\n'
+          'This command checks syntax/provenance only; numerical evidence is reported separately.\n')
 (root / 'docs/local_static_check.txt').write_text(report, encoding='utf-8')
 print(report)

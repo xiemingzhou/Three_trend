@@ -1,0 +1,5 @@
+# Keep new VNOIP snapshots byte-identical across Windows/Linux checkouts.
+model/vnoip_source/mlp.py -text
+model/vnoip_source/TransformerBlock.py -text
+# This untouched source snapshot includes its original trailing blank line.
+tools/reference_vnoip.py -text whitespace=-blank-at-eof

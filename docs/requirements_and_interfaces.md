@@ -1,5 +1,15 @@
 # 已确认范围与接口
 
+## 当前⑨实施范围（2026-10-16）
+
+用户确认保留①—⑦/⑩，新增VNOIP先验/后验及未来ODE分箱支路。model/variational.py和model/utils/observed_curve.py新增；现有上半部分及⑩文件不变。build_variational_model要求future_bins、future_edges(tau右边界)与prediction_seconds显式配置，observation_seconds默认10800。验证K=6、Tp=86400及等宽网格仅为工程配置，正式任务尚未冻结。
+
+观测curve[B,S,2]=(log2(1+完整观测累计转发数),t/To)，valid bool[B,S]非空前缀，根帖作起点不计转发，保留To终点。由已对齐sidecar读取完整事件时间，不取截断图mask。先验由数量曲线与当前三路c构建；后验单独入口读取target_bins原始非负整数计数，编码观测+真实未来累计总计数，时间t/Tp。ODE从To出发，在tau=(t-To)/(Tp-To)上积分r=log2(1+未来累计新增)，初值0，逆变换/差分得到非负bins[B,K]。
+
+预测默认1次随机采样，可配置num_samples=M，bins为计数空间采样均值；额外samples_bins[M,B,K]及带K+1端点的sample_log_cumulative/sample_trajectory_counts/sample_latent_trajectory作诊断。fixed noise[M,B,H]只为可复现验证等显式用途。eval不取消采样。forward/predict始终只使用先验，拒绝未来目标键，legacy标签丢弃。
+
+variational_terms暴露gaussian_kl、terminal_alignment、posterior_reconstruction、prior_reconstruction四个未加权源机制项；仅合成标签验证后验及反向，不接⑬完整任务损失、真实⑫标签或⑪总量。未引入旧VNOIP时间编码器和单独总量回归头，未启用ConCat似然。源截断正态均值数值尾部和ODE导数形状修正，attention有效键mask适配，详见migration_manifest.md。以下历史“生成路线未实施”由本节替代；服务器真实图⑨验收仍待回传。
+
 ## 当前⑩实施范围（2026-10-16）
 
 用户要求先完成⑩；确认K保持必填配置，验证暂用6，不固定正式未来任务划分。model/future.py独立DeterministicFutureHead以condition[B,H]输出bins[B,K]，Linear/GELU/Linear/Softplus计算与参考一致。build_deterministic_model(future_bins=K)默认接三路固定ConCat编码器，predict无需目标；legacy cascade_label_data显式丢弃，future目标键拒绝。新增输出为非负实数bins，不含total/cumulative_increment；未来箱边界/标签/任务损失未定义，train.py不变。K与粉丝L独立。用户已回传服务器数值PASS（ea2421f，真实图2条不等长样例），本地来源检查也通过；命令见deterministic_runbook.md。以下历史“未来头未实现”由本节替代，其余未完成范围保留。
