@@ -70,3 +70,13 @@ Twitter首次结构报告已由用户回传：925310757字节，三元组；part
 随后tools/validate_follower.py --cache data/twitter/follower_to10800_l6_v1.pkl --device cpu返回PASS，报告outputs/follower_validation_bibpyyc4/report.json。真实粉丝样本为1541932077553029122、1537057226770481152；参考因果块对照、因果/padding/全缺失、三路门控、诊断梯度/更新、磁盘保存重加载均通过。graph_integration=null/False，task_training=false：图/观测条件为合成，未执行真实图三路接入、未来任务训练或预测增益验证。磁盘产物按脚本另有同目录fusion.pth，未独立读取服务器文件。用户未另回传Shell退出码，不编造。
 
 下一步只执行follower_runbook.md步骤3：原38条样例同源粉丝sidecar与已有graph cache/global映射的三路集成。无需重建新Twitter粉丝缓存或重复原模型训练。本段更新前文对应待验状态，其余缺口保留。
+
+## 2026-10-16 真实图三路接入服务器PASS（用户回传）
+
+源码002f61902fa245bdf8faa62c5ada072f15334414，torch 2.7.1+cu128，CPU。命令为validate_follower.py --cache data/twitter/follower_to10800_l6_v1.pkl --graph-data mmcas_Twitter --integration-cache data/mmcas_Twitter/follower_to10800_l6_v1.pkl --global-cache /mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/global_10800.pkl --device cpu。返回status=PASS、graph_integration=True、task_training=false。
+
+graph_data=mmcas_Twitter，joined_cascades=27是原38条中的训练集，不是漏掉其余11条。所有27条在加载时通过级联ID映射、split/标签与图输入时间前缀核对；实际图前向/反向选两条不等长样例1394185680750747651、1389795720861863944，执行B=1/批次、改变粉丝输入响应及上游图/ConCat不变、指定梯度非零/全梯度有限、参数更新和磁盘encoder保存重加载对照。原样例raw SHA256=0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7，352724字节，与本地及交接一致。
+
+同一运行还复验了新Twitter两条真实粉丝输入的组件路径；其余图/观测向量为合成，数据未跨级联拼接。报告outputs/follower_validation_svuhot7f/report.json；同目录fusion.pth和encoder.pth按脚本生成，未直接访问服务器读回。Dataset tensor创建性能警告仍有，不阻止PASS。未另回传退出码，不编造。
+
+本轮⑤⑥⑦工程移植在上述覆盖范围内完成，①—⑦原真实样例闭环贯通。尚未进行任务损失训练、验证/测试集完整评估、预测增益实验、新24639条多模态图模型运行或⑧—⑬开发。下一建议范围为⑩⑪⑫⑬确定性未来分箱训练闭环；生成主路线仍未选定，不自动实施。文档更新无需重复本轮已通过检查。
