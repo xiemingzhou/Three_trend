@@ -1,0 +1,174 @@
+"""⑬ independent supervised trainer; inherited train.py remains a baseline."""
+import argparse
+import json
+import math
+from pathlib import Path
+import pickle
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import torch
+from data_processing.future_labels import FutureLabelIndex, file_source
+from training.config import ObjectiveWeights, model_config
+from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
+                              train_step, evaluate, checkpoint_payload, restore_rng)
+
+
+def save_checkpoint(path, payload):
+    temporary = path.with_name(path.name + '.tmp')
+    torch.save(payload, temporary)
+    temporary.replace(path)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--route', choices=('deterministic', 'variational'), required=True)
+    parser.add_argument('--target-cache', type=Path, required=True)
+    parser.add_argument('--graph-data', default='mmcas_Twitter')
+    parser.add_argument('--follower-cache', type=Path, required=True)
+    parser.add_argument('--global-cache', type=Path, required=True)
+    parser.add_argument('--max-seq', type=int, default=100)
+    parser.add_argument('--epochs', type=int, default=2, help='Total desired epochs, including resumed epochs')
+    parser.add_argument('--batch-size', type=int, default=2)
+    parser.add_argument('--lr', type=float, default=1e-3)
+    parser.add_argument('--weight-decay', type=float, default=1e-6)
+    parser.add_argument('--clip-norm', type=float, default=5.)
+    parser.add_argument('--patience', type=int, default=10)
+    parser.add_argument('--eval-samples', type=int, default=4)
+    parser.add_argument('--seed', type=int, default=7)
+    parser.add_argument('--device', default='cpu')
+    parser.add_argument('--output', type=Path, help='New output directory; existing directories are refused')
+    parser.add_argument('--resume', type=Path, help='Resume last.pth at epoch boundary in its original output directory')
+    parser.add_argument('--skip-test', action='store_true', help='Train/val only; no final test metrics')
+    for name, value in ObjectiveWeights().to_dict().items():
+        parser.add_argument('--' + name.replace('_', '-'), type=float, default=value)
+    args = parser.parse_args()
+    if (min(args.epochs, args.batch_size, args.max_seq, args.patience, args.eval_samples) < 1
+            or args.seed < 0 or not math.isfinite(args.lr) or args.lr <= 0
+            or not math.isfinite(args.weight_decay) or args.weight_decay < 0
+            or not math.isfinite(args.clip_norm) or args.clip_norm <= 0):
+        parser.error('Require positive counts/lr/clip, nonnegative finite decay/seed')
+    weights = ObjectiveWeights(**{name: getattr(args, name) for name in ObjectiveWeights().to_dict()})
+    seed_all(args.seed)
+    device = torch.device(args.device)
+    with args.target_cache.open('rb') as handle:
+        index = FutureLabelIndex(pickle.load(handle))
+    task = index.config
+    train_ds, valid_ds = dataset(args, task, 'train'), dataset(args, task, 'valid')
+    # Hashes are provenance only; test targets/metrics are not used for selection.
+    identity = {'raw_sha256': index.source['sha256'], 'raw_bytes': index.source['bytes'],
+                'target_config_sha256': index.payload['config_sha256']}
+    paths = {'target': args.target_cache, 'follower': args.follower_cache, 'global': args.global_cache}
+    for split in ('train', 'valid', 'test'):
+        paths['graph_' + split] = Path('data') / args.graph_data / f'{split}_t{task["observation_seconds"]:g}_s{args.max_seq}.pkl'
+    for key, path in paths.items():
+        source = file_source(path)
+        identity[key] = {name: source[name] for name in ('sha256', 'bytes')}
+    training_config = {name: getattr(args, name) for name in
+                       ('batch_size', 'lr', 'weight_decay', 'clip_norm', 'patience', 'eval_samples', 'seed', 'max_seq')}
+    model = build_model(args.route, task, device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    generator = torch.Generator().manual_seed(args.seed)
+    first_epoch, best_epoch, best_pop, stale, history = 0, -1, float('inf'), 0, []
+    if args.resume:
+        saved = torch.load(args.resume, map_location=device, weights_only=True)
+        if (saved.get('checkpoint_schema') != 'trend_training_v1'
+                or saved.get('checkpoint_kind') != 'epoch_training' or saved['route'] != args.route
+                or saved['device'] != str(next(model.parameters()).device)
+                or saved['task_config'] != task or saved['data_identity'] != identity
+                or saved['model_config'] != model_config(args.route, task)
+                or saved['objective_weights'] != weights.to_dict() or saved['training_config'] != training_config):
+            raise ValueError('Resume route/task/data/model/optimizer settings differ from checkpoint')
+        output = args.resume.resolve().parent
+        if args.output is not None and args.output.resolve() != output:
+            raise ValueError('Resume must use its original output directory')
+        if not (output / 'best.pth').is_file():
+            raise ValueError('Resume requires the original best.pth alongside last.pth')
+        model.load_state_dict(saved['state_dict'], strict=True)
+        optimizer.load_state_dict(saved['optimizer_state_dict'])
+        first_epoch = saved['epoch'] + 1
+        best_epoch, best_pop, stale, history = saved['best_epoch'], saved['best_pop'], saved['stale'], saved['history']
+        if args.epochs <= first_epoch:
+            raise ValueError('epochs must exceed the already completed epoch count')
+        restore_rng(saved['rng_state'], generator, device)
+    else:
+        if args.output is not None:
+            args.output.mkdir(parents=True, exist_ok=False)
+            output = args.output
+        else:
+            Path('outputs').mkdir(exist_ok=True)
+            output = Path(tempfile.mkdtemp(prefix='train_' + args.route + '_', dir='outputs'))
+        initialize_on_training(model, args.route, train_ds, device)
+    train_batches = loader(train_ds, args.batch_size, shuffle=True, generator=generator)
+    valid_batches = loader(valid_ds, args.batch_size)
+    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+    run_info = {'route': args.route, 'task_config': task, 'source': index.source,
+                'data_identity': identity, 'training_config': training_config,
+                'objective_weights': weights.to_dict(), 'commit': commit,
+                'resume': str(args.resume) if args.resume else None, 'device': str(device),
+                'torch': torch.__version__, 'tpp_enabled': False,
+                'train_cascades': len(train_ds), 'valid_cascades': len(valid_ds)}
+    (output / ('resume_config.json' if args.resume else 'run_config.json')).write_text(
+        json.dumps(run_info, ensure_ascii=False, indent=2), encoding='utf-8')
+    print(json.dumps({'output': str(output), **run_info}, ensure_ascii=False), flush=True)
+    for epoch in range(first_epoch, args.epochs):
+        started = time.perf_counter()
+        model.train()
+        running, seen, steps = {}, 0, 0
+        for batch in train_batches:
+            terms, grad_norm = train_step(model, args.route, batch, optimizer, device, weights, args.clip_norm)
+            b = len(batch['raw_cascade_ids'])
+            for name, value in terms.items():
+                running[name] = running.get(name, 0.) + value * b
+            seen, steps = seen + b, steps + 1
+        validation, _ = evaluate(model, args.route, valid_batches, device, args.eval_samples, args.seed, weights)
+        improved = validation['pop'] < best_pop
+        if improved:
+            best_pop, best_epoch, stale = validation['pop'], epoch, 0
+        else:
+            stale += 1
+        row = {'epoch': epoch, 'optimizer_steps': steps,
+               'train': {name: value / seen for name, value in running.items()},
+               'validation': validation, 'best_epoch': best_epoch, 'best_validation_pop': best_pop,
+               'last_preclip_gradient_norm': grad_norm, 'seconds': time.perf_counter() - started}
+        history.append(row)
+        with (output / 'history.jsonl').open('a', encoding='utf-8') as handle:
+            handle.write(json.dumps(row, ensure_ascii=False) + '\n')
+        payload = checkpoint_payload(model, optimizer, args.route, task, index.source, weights, generator,
+                                      checkpoint_kind='epoch_training',
+                                      epoch=epoch, best_epoch=best_epoch, best_pop=best_pop, stale=stale,
+                                      history=history, data_identity=identity, training_config=training_config,
+                                      commit=commit)
+        if improved:
+            save_checkpoint(output / 'best.pth', payload)
+        save_checkpoint(output / 'last.pth', payload)
+        print(json.dumps(row, ensure_ascii=False), flush=True)
+        if stale >= args.patience:
+            break
+    # Final test is evaluated once, only after validation has chosen a model.
+    best = torch.load(output / 'best.pth', map_location=device, weights_only=True)
+    if (best['route'] != args.route or best['data_identity'] != identity or best['task_config'] != task
+            or best['best_epoch'] != best_epoch or best['best_pop'] != best_pop):
+        raise ValueError('Best checkpoint metadata differs from the validation selection')
+    model.load_state_dict(best['state_dict'], strict=True)
+    test_metrics = None
+    if not args.skip_test:
+        test_ds = dataset(args, task, 'test')
+        test_metrics, predictions = evaluate(model, args.route, loader(test_ds, args.batch_size), device,
+                                             args.eval_samples, args.seed, weights)
+        (output / 'test_predictions.json').write_text(json.dumps(predictions, ensure_ascii=False, indent=2), encoding='utf-8')
+    report = {**run_info, 'status': 'COMPLETE', 'task_training': True, 'real_target_supervision_performed': True,
+              'completed_epochs': history[-1]['epoch'] + 1, 'best_epoch': best_epoch,
+              'best_validation_pop': best_pop, 'test': test_metrics,
+              'selection_metric': 'validation prior-only log2 total MSLE',
+              'test_used_for_selection': False, 'sample_dataset_effectiveness_claim': False}
+    (output / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    print(f'COMPLETE: {args.route} real-target training; report={output / "report.json"}', flush=True)
+
+
+if __name__ == '__main__':
+    main()

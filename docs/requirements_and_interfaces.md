@@ -1,5 +1,13 @@
 # 已确认范围与接口
 
+## 当前⑬实施范围（2026-10-16）
+
+用户授权实施⑬。新独立训练入口复用已验收模型与⑫真实标签；原train.py/编码器/ConCat/TCN/未来生成器不改。model/objectives.py从参考提取pop/bins两项log2(1+计数)MSE并验证[B,K]/[B]/[B,K]形状及计数一致，监督detach。⑩损失pop+bin_weight*bins；⑨同次先验路径承担pop/bin监督，加现有Gaussian KL、终点对齐、后验/先验轨迹重构。ConCat似然不启用。
+
+默认权重bin=1、KL=.001、alignment=.001、posterior/prior reconstruction=1均为可配置工程起点，不标为学长指定或调参结果。训练每批一对先验/后验采样；验证/测试只predict，用ID种子固定先验噪声、计数空间均值，标签仅计算评价指标。继承ActNorm仅在TRAIN观测初始化。保留原划分和传导式图设置，不重新混拼新Twitter数据。
+
+tools/train_trends.py单设备AdamW、裁剪、逐轮训练/验证、验证总量log2 MSLE选模/早停、选定best后评一次测试（可skip）。保存模型/优化器、任务和数据指纹、epoch/selection/history及Python/NumPy/torch/loader/实际CUDA设备RNG，支持同配置同设备epoch边界续训。tools/validate_training.py做两条真实训练样例的少量监督更新、参数组/优化器RNG连续性和先验评价隔离；本地31项纯数据/配置测试通过，神经数值尚待服务器。以下历史“⑬未实现”由本节替代；实现不等于已训练成功，详见training_runbook.md。
+
 ## 当前⑪实施范围（2026-10-16）
 
 用户确认先简述下一步后开始移植，按前述建议实施⑪，⑬不接入。共享summarize_bins提取参考sum/cumsum，保持bins、梯度、dtype/device，无新参数或buffer。⑨⑩模型新增total[B]和cumulative_increment[B,K]；未来累计从To开始，不含观测基数、不额外逆log、不四舍五入。⑩独立head仍返回原tensor。

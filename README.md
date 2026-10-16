@@ -1,12 +1,14 @@
 # Three_trend
 
+⑬已新增独立真实标签训练入口tools/train_trends.py及小样例验收tools/validate_training.py：⑩总量/分箱log2 MSE，⑨在先验路径上追加任务监督并组合四项变分损失；只用验证集选模，测试在选模后评估，支持模型/优化器/RNG断点续训。原train.py与既有编码器/生成器不改。服务器⑬数值验收待执行，见[⑬监督训练说明](docs/training_runbook.md)，暂不能宣称任务训练已跑通或有效果提升。
+
 ⑪已新增共享预测汇总：⑨⑩模型均输出total[B]（未来新增总量）及cumulative_increment[B,K]（从To开始的累计新增）。⑨另有同次采样的sample_total[M,B]/sample_cumulative_increment[M,B,K]；原bins和模型参数结构不变。用户已回传63c84aa服务器CPU两路线PASS，见[⑪统一输出验收](docs/prediction_summary_runbook.md)。⑬任务训练未实施。
 
 ⑫已新增真实未来分箱标签sidecar、来源/总量审计和图/粉丝目标适配器。当前用户确认To=10800、Tp=86400、K=6等宽未来箱，内部边界归前箱；每未来箱3.5小时。本地原38条全记录标签独立重数通过（未来转发602），用户已回传145322b服务器旧总量及全部train/valid/test接入PASS（27/6/5，共38条）；详见[⑫标签验收说明](docs/future_labels_runbook.md)。
 
 ⑨已新增VNOIP适配生成器：`from model.variational import build_variational_model`。复用固定ConCat三路编码器，保留先验/后验、ODE及分项变分损失；预测仅用先验，输出非负未来分箱增量。K、未来tau边界和Tp显式配置，不代替⑫标签与⑬任务训练。源码/边界及服务器验收命令见[⑨验收说明](docs/variational_runbook.md)。用户已回传dbb8bd4服务器CPU组件及真实图集成PASS；⑩保留为并列基线。
 
-当前阶段：①—⑦、⑨—⑫在原MMCas样例上已通过各自工程验收；新Twitter全量粉丝分箱及组件检查也已通过。⑬任务训练仍未实现。神经图集成检查对齐27条训练样例并选2条不等长样例，⑫数据接入检查覆盖全部38条；不代表新Twitter全量图模型或任务训练已完成。此前⑨⑩的K=6/Tp=86400仅作验收；当前用户已确认其用于⑫任务划分。
+当前阶段：①—⑦、⑨—⑫在原MMCas样例上已通过各自工程验收；新Twitter全量粉丝分箱及组件检查也已通过。⑬代码已实现、数值待验。神经图集成检查对齐27条训练样例并选2条不等长样例，⑫数据接入检查覆盖全部38条；不代表新Twitter全量图模型或任务训练已完成。此前⑨⑩的K=6/Tp=86400仅作验收；当前用户已确认其用于⑫任务划分。
 
 ⑩入口：`from model.future import build_deterministic_model`，调用`build_deterministic_model(future_bins=K)`；K必填，当前任务K=6。保留非负`bins[B,K]`，⑪追加总量和累计输出。服务器命令见[⑩验收说明](docs/deterministic_runbook.md)。
 
@@ -14,7 +16,7 @@
 
 主要入口：`model.trends.GraphObservedEncoder(backbone)`，其中 backbone 是原方式构建的 `MMCas`。参数与原 forward 相同，返回 `graph_z/node_mask/spatial_events/h_obs/interval_integrals/condition/gate_weights`。
 
-`train.py` 仍是保留的原 MMCas 基线入口，不会训练新融合条件。上半部分目前没有任务损失，因此不能宣称新模型训练完成。
+`train.py` 仍是保留的原 MMCas 基线入口，不会训练新融合条件。新模型使用tools/train_trends.py；训练实现与通过验收、预测效果是三个不同阶段，当前⑬尚待服务器运行。
 
 服务器已有 `xmz_concat` 环境和特征缓存，可先验证本轮，不重新生成特征或重跑样例训练。以下为服务器 Bash 命令，首次 clone 后执行：
 

@@ -1,5 +1,11 @@
 # 进度与证据
 
+## ⑬本轮状态（2026-10-16）
+
+已新增严格形状/计数校验的log2总量/分箱监督和VNOIP先验任务监督+四项变分损失，独立单设备训练、验证选模、最后测试、断点续训入口。默认权重可配置并记录，不是效果结论。原train.py及模型/ODE源码未改，ConCat似然关闭。ActNorm仅在训练观测上初始化，验证/测试只先验。
+
+本地31项纯数据/配置测试通过，语法/来源检查通过67个Python文件，总量/分箱log2 MSE表达式与参考AST一致。本地无torch/PyG/torchdiffeq，尚未执行⑬新增loss、训练/优化器/RNG恢复数值检查。小样例服务器验收将使用真实任务损失，因此回传task_training=true但full_dataset_training=false；此前task_training=false的平方诊断记录保留，不混为同一次训练。完整原27条训练入口也已提供，实际执行结果待回传。不得将实现或脚本assert记为训练已通过。
+
 ## ⑪本轮状态（2026-10-16）
 
 新增无参数共享sum/cumsum读出，对应参考MultiTrendHead表达式；⑨⑩模型返回total和cumulative_increment，⑨保留同次采样汇总；未改变原bins、编码器、源网络参数结构、标签或train.py。旧⑨⑩脚本同步检查新增字段，⑫报告字段改为prediction_summary_checked=false以限定数据验收范围。⑬未接入。

@@ -70,6 +70,15 @@ summary_values = {n.targets[0].id: n.value for n in summary_function.body
                   if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
 for key in ('total', 'cumulative_increment'):
     assert ast.dump(reference_fields[key]) == ast.dump(summary_values[key])
+reference_objective = next(n for n in ast.parse(reference.read_text(encoding='utf-8-sig')).body
+                           if isinstance(n, ast.FunctionDef) and n.name == 'losses')
+objective_tree = ast.parse((root / 'model/objectives.py').read_text(encoding='utf-8-sig'))
+objective_function = next(n for n in objective_tree.body if isinstance(n, ast.FunctionDef) and n.name == 'prediction_terms')
+def named_values(function):
+    return {n.targets[0].id: n.value for n in function.body
+            if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
+for key in ('pop', 'bins'):
+    assert ast.dump(named_values(reference_objective)[key]) == ast.dump(named_values(objective_function)[key])
 concat_source = root.parent / 'ConCat-main/ConCat-main/model/temporal/neural.py'
 assert (root / 'model/temporal/concat_neural.py').read_bytes() == concat_source.read_bytes()
 vnoip_source = root.parent / 'VNOIP-main/VNOIP-main/model'
@@ -119,6 +128,14 @@ summary_note = '''
 
 DeterministicTrendModel now adds total[B] and cumulative_increment[B,K] after its unchanged head; the bare DeterministicFutureHead still returns its original tensor. VariationalFutureHead adds these fields to its prior mean prediction and to prior/posterior path dictionaries; sample_total[M,B] and sample_cumulative_increment[M,B,K] come from the same prior samples already used for bins. Sample mean is in raw count space. Original sample_log_cumulative/sample_trajectory_counts/latent diagnostics remain; the unified cumulative output is derived once from nonnegative bins, not another sum over a cumulative trajectory. No module parameters or buffers are added, so state_dict architecture remains unchanged. Existing ⑨/⑩ validators accept and check the new fields; validate_prediction_summary.py checks hand values/derivatives and both real model routes with the audited ⑫ config, optionally strictly loading historical checkpoints. No ⑬ task loss/trainer is added. This current readout supersedes earlier notes saying ⑪ output is absent; those notes describe earlier stages.
 '''
+training_note = '''
+
+⑬ model/objectives.py retains multitrend_reference.losses' log2(1+total) and log2(1+bin) MSE expressions (AST-identical). Adds strict [B,K]/[B]/[B,K] count/total/cumulative checks and target detach before conversion; legacy get_msle remains unchanged, avoiding its [B,1] expansion in the new interface. VNOIP training applies pop/bin supervision to the existing prior_path and combines its four already migrated terms with explicit weights; no second encoder/prior forward is added, no fixed teacher or causal likelihood is claimed. Defaults bin=1, Gaussian KL=.001, terminal alignment=.001, posterior reconstruction=1, prior reconstruction=1 are engineering starting settings, not tuned/senior-prescribed values. ConCat likelihood is disabled.
+
+training/engine.py and tools/train_trends.py are new independent supervised orchestration. Reuse original graph/follower/label joins and splits; initialize inherited ActNorm on observed TRAIN data only. Validation/test call predict only, using ID-seeded fixed prior noise, and read targets only for metrics; sample means are in raw count space. Model selection/early stopping uses validation prior-only total log2 MSLE; test is evaluated after selection only (or skipped), never each epoch. Source baseline train.py and all existing model/ODE/encoder computations are unchanged.
+
+Training checkpoints store model/optimizer, objective/task/data identities, epoch/validation-selection history, Python/NumPy/torch/loader RNG and the selected CUDA device RNG if relevant; CPU runs do not read GPU RNG. Exact continuation requires the same route/config/data/device and resumes at epoch boundaries. Fresh output directories cannot overwrite existing runs; last/best saves are atomic within the run. tools/validate_training.py tests hand/source losses and gradients, real-target train-mode updates on two original cascades, optimizer+RNG continuation, and prior-only repeatable validation with target perturbation. This is a small task-training check, not full-dataset training or effectiveness evidence. All earlier '⑬ not implemented' notes describe prior stages and are superseded by the current training implementation; numerical server checks still need execution.
+'''
 (root / 'docs/migration_manifest.md').write_text(
     header + '\n'.join(rows) + '\n\nmultitrend_reference.py SHA256: `' +
     hashlib.sha256(reference.read_bytes()).hexdigest() + '`\n\n'
@@ -128,7 +145,7 @@ DeterministicTrendModel now adds total[B] and cumulative_increment[B,K] after it
     '`. MMCas dependencies reused: ConCat container.py/wrappers.py contain unreadable binary bytes, source equivalence unconfirmed; not copied. Readable basic.py dependencies compared byte-for-byte. '
     'Four-output adapter exposes unvalidated_loglik/pre_hiddens for diagnostics only; '
     'J=1, normalized observation time unchanged. No likelihood objective enabled.\n' + vnoip_note
-    + '\n' + vnoip_hashes + '\n' + labels_note + summary_note, encoding='utf-8')
+    + '\n' + vnoip_hashes + '\n' + labels_note + summary_note + training_note, encoding='utf-8')
 for rel in ('model/temporal/basic.py', 'model/diffeq_layers/basic.py',
             'model/diffeq_layers/__init__.py'):
     assert (root / rel).read_bytes() == (root.parent / 'ConCat-main/ConCat-main' / rel).read_bytes(), rel
@@ -137,6 +154,7 @@ report = (f'PASS: {parsed} Python files parsed; pre-temporal encoding AST unchan
           f'Unchanged legacy GraphWave Python-2 syntax: {failures}\n'
           'VNOIP source snapshots byte-identical; ODE network construction AST-identical.\n'
           'Step 11 sum/cumsum expressions AST-identical to multitrend_reference.\n'
+          'Step 13 pop/bin log2 MSE expressions AST-identical to multitrend_reference.\n'
           'This command checks syntax/provenance only; numerical evidence is reported separately.\n')
 (root / 'docs/local_static_check.txt').write_text(report, encoding='utf-8')
 print(report)
