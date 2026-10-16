@@ -90,3 +90,11 @@ graph_data=mmcas_Twitter，joined_cascades=27是原38条中的训练集，不是
 本地执行tools/check_local_sources.py：46个Python文件语法可解析（原GraphWave旧Python2辅助文件单列），头Sequential表达式和Softplus表达式与源AST相同，原图AST/ConCat字节/因果块AST检查仍通过。本地无torch/PyG/torchdiffeq，没有执行神经数值测试；未因只加头而重复已通过的原训练或⑤纯数据检查。
 
 tools/validate_deterministic.py已准备同权重参考、手算Softplus、K/B尺寸/无效输入、真实图单样本/不等长、标签独立性、粉丝变化传至bins、上游输出不变、诊断梯度/更新及磁盘配置/state_dict重加载检查。需服务器复用既有同源缓存执行，结果待回传，不能写为通过。命令见deterministic_runbook.md。诊断bins平方均值不是任务损失，不构成预测增益证据。
+
+## 2026-10-16 ⑩服务器PASS（用户回传）
+
+用户按validate_deterministic.py --future-bins 6 --graph-data mmcas_Twitter --follower-cache data/mmcas_Twitter/follower_to10800_l6_v1.pkl --global-cache /mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/global_10800.pkl --device cpu执行，源码ea2421fb9c85df26b75f96fa1c839b8c67f78ad4，torch 2.7.1+cu128，返回status=PASS/step=10。K=6仅验证配置，正式未来边界/标签尚未定义。对齐27条原训练缓存，神经验证样本1394185680750747651、1389795720861863944。raw SHA256=0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7，352724字节。
+
+通过范围：同权重源头对照、手算Softplus、K/B形状及非负有限/无效输入、真实图单样本/不等长批次、预测无需未来标签/拒绝目标/legacy标签改变不影响、粉丝输入传至bins、新头不改变上游表示、诊断梯度与参数更新、磁盘配置及state_dict重加载。报告outputs/deterministic_validation_10ewgopj/report.json，同目录model.pth按脚本生成，未直接访问服务器文件。Dataset创建Tensor性能警告仍有，不影响PASS。未回传单独退出码，不编造。
+
+当前①—⑦及⑩工程检查已完成；task_training=false、total_or_cumulative_implemented=false。⑪⑫⑬及生成路线仍未实现。未做未来标签监督训练、完整验证/测试评估或预测效果结论。无需因本次文档更新重跑已通过验证。

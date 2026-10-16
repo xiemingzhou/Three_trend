@@ -1,5 +1,7 @@
 # ⑩确定性未来分箱预测头
 
+2026-10-16用户已回传本页服务器PASS，源码ea2421f，K=6仅验证配置；报告outputs/deterministic_validation_10ewgopj/report.json。文档更新无需重跑。正式未来箱边界、标签及任务训练仍未定义。
+
 本轮只实现condition[B,H] -> Linear/GELU/Linear/Softplus -> bins[B,K]。来源为multitrend_reference.py的MultiTrendHead.future及输出非负化；计算不变，抽成独立模块。三路编码器固定ConCat，已有①—⑦不修改。暂不输出total/cumulative_increment，不构造未来标签、不改train.py或任务损失。
 
 K是必填配置，用户确认验证暂用6，不作为正式未来分箱划分。不要把粉丝L=6自动当成未来K，也不从参考示例的8推导正式值。bins为非负实数预测，不四舍五入，不对模型输出再做逆log；头直接以非负计数尺度为输出目标，实际各箱时间含义待⑫定义。
@@ -33,4 +35,4 @@ python -u tools/validate_deterministic.py \
 
 验证范围：同权重参考头对照；手算Softplus；K=1/配置K/8及B=1/3；非负有限和无效输入；真实图B=1/不等长批次；无需标签/拒绝目标/兼容标签改变无效；粉丝输入能影响bins；新增头不改变上游编码值；诊断反向/参数更新；磁盘模型配置与state_dict重加载。原图对齐27条训练记录，神经验证选2条，不称全量训练。输出outputs/deterministic_validation_*/report.json及model.pth。
 
-本地缺torch/PyG/torchdiffeq，只完成源码语法/来源AST检查，数值验证待服务器回传。诊断目标为bins平方均值，不是⑬任务损失，不能说明可预测性或学习效果。⑪⑫⑬和生成路线仍未实施。
+本地缺torch/PyG/torchdiffeq，只完成源码语法/来源AST检查；上述数值验证已由用户在服务器执行并回传PASS。诊断目标为bins平方均值，不是⑬任务损失，不能说明可预测性或学习效果。⑪⑫⑬和生成路线仍未实施。
