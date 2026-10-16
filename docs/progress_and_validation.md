@@ -80,3 +80,13 @@ graph_data=mmcas_Twitter，joined_cascades=27是原38条中的训练集，不是
 同一运行还复验了新Twitter两条真实粉丝输入的组件路径；其余图/观测向量为合成，数据未跨级联拼接。报告outputs/follower_validation_svuhot7f/report.json；同目录fusion.pth和encoder.pth按脚本生成，未直接访问服务器读回。Dataset tensor创建性能警告仍有，不阻止PASS。未另回传退出码，不编造。
 
 本轮⑤⑥⑦工程移植在上述覆盖范围内完成，①—⑦原真实样例闭环贯通。尚未进行任务损失训练、验证/测试集完整评估、预测增益实验、新24639条多模态图模型运行或⑧—⑬开发。下一建议范围为⑩⑪⑫⑬确定性未来分箱训练闭环；生成主路线仍未选定，不自动实施。文档更新无需重复本轮已通过检查。
+
+## 2026-10-16 ⑩确定性未来预测头代码移植
+
+用户只授权先完成⑩，明确确认K为必填配置，验证暂用6，不固定正式未来时间划分。新增model/future.py，DeterministicFutureHead抽取参考文件MultiTrendHead.future两层Linear/GELU及Softplus；DeterministicTrendModel接在三路条件之后，默认固定ConCat，参数在构建时注册。原①—⑦计算、Dataset、train.py均未修改。不接⑪求和/累计，不接⑫标签，不接⑬任务损失。
+
+输出bins[B,K]为非负实数，不round、不做逆log。predict无需未来标签；旧cascade_label_data显式丢弃，target_bins等监督字段拒绝；编码中间量继续返回。新K接口不从L或参考示例8自动推断，checkpoint包含K等构建配置。
+
+本地执行tools/check_local_sources.py：46个Python文件语法可解析（原GraphWave旧Python2辅助文件单列），头Sequential表达式和Softplus表达式与源AST相同，原图AST/ConCat字节/因果块AST检查仍通过。本地无torch/PyG/torchdiffeq，没有执行神经数值测试；未因只加头而重复已通过的原训练或⑤纯数据检查。
+
+tools/validate_deterministic.py已准备同权重参考、手算Softplus、K/B尺寸/无效输入、真实图单样本/不等长、标签独立性、粉丝变化传至bins、上游输出不变、诊断梯度/更新及磁盘配置/state_dict重加载检查。需服务器复用既有同源缓存执行，结果待回传，不能写为通过。命令见deterministic_runbook.md。诊断bins平方均值不是任务损失，不构成预测增益证据。

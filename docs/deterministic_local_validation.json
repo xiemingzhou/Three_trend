@@ -1,0 +1,12 @@
+{
+  "date": "2026-10-16",
+  "scope": "step 10 only",
+  "future_bins_required": true,
+  "validation_K": 6,
+  "formal_future_grid_confirmed": false,
+  "source_sequential_and_softplus_AST_parity": "PASS (check_local_sources.py)",
+  "python_syntax_files": 46,
+  "unchanged_existing_model_code": "model/trends.py, model/follower.py, model/spatiotemporal.py, ConCat, Dataset and train.py untouched this step",
+  "neural_numerical_checks": "NOT RUN locally; torch/PyG/torchdiffeq unavailable",
+  "server_command": "tools/validate_deterministic.py --future-bins 6 (see deterministic_runbook.md)"
+}

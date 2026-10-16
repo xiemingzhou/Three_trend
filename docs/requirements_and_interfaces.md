@@ -1,6 +1,10 @@
 # 已确认范围与接口
 
-2026-10-16验收状态：用户回传005—007对应的粉丝组件和原真实图三路集成PASS（源码03926d9/002f619）；27条原训练缓存对齐、2条不等长样例前向/反向/磁盘重加载通过。①—⑦工程路径已贯通；任务预测头/损失尚未接入，详见progress_and_validation.md。
+## 当前⑩实施范围（2026-10-16）
+
+用户要求先完成⑩；确认K保持必填配置，验证暂用6，不固定正式未来任务划分。model/future.py独立DeterministicFutureHead以condition[B,H]输出bins[B,K]，Linear/GELU/Linear/Softplus计算与参考一致。build_deterministic_model(future_bins=K)默认接三路固定ConCat编码器，predict无需目标；legacy cascade_label_data显式丢弃，future目标键拒绝。新增输出为非负实数bins，不含total/cumulative_increment；未来箱边界/标签/任务损失未定义，train.py不变。K与粉丝L独立。当前仅本地静态来源检查，服务器数值待验；命令见deterministic_runbook.md。以下历史“未来头未实现”由本节替代，其余未完成范围保留。
+
+2026-10-16①—⑦验收状态：用户回传⑤—⑦对应的粉丝组件和原真实图三路集成PASS（源码03926d9/002f619）；27条原训练缓存对齐、2条不等长样例前向/反向/磁盘重加载通过。①—⑦工程路径已贯通；任务损失尚未接入，详见progress_and_validation.md。
 
 ## 当前实施范围（2026-10-16，⑤⑥⑦已授权）
 

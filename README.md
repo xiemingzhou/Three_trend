@@ -1,6 +1,8 @@
 # Three_trend
 
-当前阶段：①—⑦在原MMCas真实图样例上已贯通并通过服务器集成检查；新Twitter全量粉丝分箱及组件检查也已通过。图集成检查对齐27条训练样例并选2条不等长样例做前向/更新/重加载，不代表全量新Twitter图模型或任务训练已完成。未来预测头和新任务训练目标尚未接入。
+当前阶段：①—⑦在原MMCas真实图样例上已贯通并通过服务器集成检查；新Twitter全量粉丝分箱及组件检查也已通过。⑩确定性未来预测头已接入，服务器验收待执行。⑪总量/累计、⑫未来标签和⑬任务训练仍未实现。图集成检查对齐27条训练样例并选2条不等长样例，不代表新Twitter全量图模型或任务训练已完成。
+
+⑩入口：`from model.future import build_deterministic_model`，调用`build_deterministic_model(future_bins=K)`；K必填，本轮验证暂用6。输出增加非负`bins[B,K]`，不含总量和累计。服务器命令见[⑩验收说明](docs/deterministic_runbook.md)。
 
 粉丝本轮数据定义、来源与分步服务器命令见[⑤⑥⑦运行说明](docs/follower_runbook.md)。先处理当前新Twitter粉丝数据，再用原38条样例的同源数据验三路图接入，不能混拼两批级联。`build_upper_encoder(include_follower=True)`构建三路，默认False保留两路消融；时间支路均固定ConCat。
 
