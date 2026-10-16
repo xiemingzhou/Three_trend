@@ -60,3 +60,13 @@ Twitter首次结构报告已由用户回传：925310757字节，三元组；part
 - 静态解析44个Python文件（原GraphWave辅助文件Python2语法遗留单列），原图编码AST及参考因果块AST对照通过；神经网络没有在本地执行。
 
 服务器待执行：新Twitter全量粉丝sidecar及TCN/三路融合验证；原38样例同源sidecar+global映射的真实图三路接入（分开报告）。新24639条数据不能按行接旧38条图缓存；缺匹配直接失败。tools/validate_follower.py准备了因果/padding/缺失/同权重源块、真实输入、梯度更新及磁盘checkpoint重加载，准备脚本不等于通过。分步命令见follower_runbook.md。新大数据多模态图缓存/图片未核查，未声称其完整图模型已跑通。尚无粉丝增益或任务训练结论。
+
+## 2026-10-16 新Twitter粉丝分支服务器PASS（用户回传）
+
+源码commit：03926d970e5269e3d1346e4755b5afcdb37eaba0，xmz_concat，torch 2.7.1+cu128，CPU。用户回传prepare_follower.py成功生成data/twitter/follower_to10800_l6_v1.pkl。raw SHA256=7f7aaa865c47abe3ca09da0f287535bba90df09d65fa349a5f9eb721d457bd1c，925310757字节。To=10800，L=6，边界1800/3600/5400/7200/9000/10800，根帖计入/重复按事件/边界归前/完整观测，与本轮约定一致。
+
+全量分箱结果：24639条级联，123947个观测事件（含根帖），123947条有效用户属性，known_event_ratio=1.0，missing_user_events=0，invalid_count_events=0，all_missing_cascades=0。这是分箱统计与属性覆盖结果，不是24639条全部经过神经网络训练。
+
+随后tools/validate_follower.py --cache data/twitter/follower_to10800_l6_v1.pkl --device cpu返回PASS，报告outputs/follower_validation_bibpyyc4/report.json。真实粉丝样本为1541932077553029122、1537057226770481152；参考因果块对照、因果/padding/全缺失、三路门控、诊断梯度/更新、磁盘保存重加载均通过。graph_integration=null/False，task_training=false：图/观测条件为合成，未执行真实图三路接入、未来任务训练或预测增益验证。磁盘产物按脚本另有同目录fusion.pth，未独立读取服务器文件。用户未另回传Shell退出码，不编造。
+
+下一步只执行follower_runbook.md步骤3：原38条样例同源粉丝sidecar与已有graph cache/global映射的三路集成。无需重建新Twitter粉丝缓存或重复原模型训练。本段更新前文对应待验状态，其余缺口保留。
