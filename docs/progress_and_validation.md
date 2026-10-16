@@ -2,7 +2,11 @@
 
 ## ⑨本轮状态（2026-10-16）
 
-已实现VNOIP适配：完整观测数量曲线+既有三路条件、先验/后验高斯初态、ODE未来对数累计轨迹、逆变换与非负分箱、四项未加权变分机制损失。①—⑦/⑩源码不变；未新增真实未来标签或任务训练。源MLP/注意力按字节保留，ODE网络AST一致，其余语义/数值适配显式记录。静态来源检查通过53个Python文件，原有10项粉丝纯数据测试通过。本地缺torch/torchdiffeq，隔离依赖下载未完成，尚未执行本轮数值脚本；服务器验收待回传，命令见variational_runbook.md。K=6/Tp=86400/等宽未来箱仅验收设置。
+已实现VNOIP适配：完整观测数量曲线+既有三路条件、先验/后验高斯初态、ODE未来对数累计轨迹、逆变换与非负分箱、四项未加权变分机制损失。①—⑦/⑩源码不变；未新增真实未来标签或任务训练。源MLP/注意力按字节保留，ODE网络AST一致，其余语义/数值适配显式记录。静态来源检查通过53个Python文件，原有10项粉丝纯数据测试通过。本地缺torch/torchdiffeq，未执行神经数值脚本；用户已回传服务器数值PASS，详见下文。K=6/Tp=86400/等宽未来箱仅验收设置。
+
+用户回传源码dbb8bd430595a2f384a24d41ae687564ce3f8b53、torch 2.7.1+cu128、device=cpu，status=PASS/step=9、graph integration=True。使用mmcas_Twitter，同源原始数据352724字节、SHA256=0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7；对齐27条训练样例，神经检查1394185680750747651、1389795720861863944两条。报告路径outputs/variational_validation_rdexmc1s/report.json，依据用户粘贴结果记录，未直接读取服务器文件或检查权重文件，未回传独立退出码。
+
+通过范围：源同权重网络/注意力对照、独立尾部数值积分、B=1/批次及不等宽箱、padding、预测只用先验、合成目标后验响应、手算Gaussian KL、计数逆变换/差分、adjoint梯度/参数更新、固定噪声磁盘重加载及真实图三路接入。开头datasets.py:25的Tensor构造性能警告仍有，不影响本次PASS。task_training=false、real_future_labels=false、synthetic_posterior_diagnostic=true；不表示真实未来标签训练或预测效果已验证。当前①—⑦、⑨⑩工程验收已通过，⑪⑫⑬未完成。本次仅文档记录，无需重跑已通过检查。
 
 2026-10-15，本地 Windows。
 

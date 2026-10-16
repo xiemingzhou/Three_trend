@@ -8,7 +8,7 @@
 
 预测默认1次随机采样，可配置num_samples=M，bins为计数空间采样均值；额外samples_bins[M,B,K]及带K+1端点的sample_log_cumulative/sample_trajectory_counts/sample_latent_trajectory作诊断。fixed noise[M,B,H]只为可复现验证等显式用途。eval不取消采样。forward/predict始终只使用先验，拒绝未来目标键，legacy标签丢弃。
 
-variational_terms暴露gaussian_kl、terminal_alignment、posterior_reconstruction、prior_reconstruction四个未加权源机制项；仅合成标签验证后验及反向，不接⑬完整任务损失、真实⑫标签或⑪总量。未引入旧VNOIP时间编码器和单独总量回归头，未启用ConCat似然。源截断正态均值数值尾部和ODE导数形状修正，attention有效键mask适配，详见migration_manifest.md。以下历史“生成路线未实施”由本节替代；服务器真实图⑨验收仍待回传。
+variational_terms暴露gaussian_kl、terminal_alignment、posterior_reconstruction、prior_reconstruction四个未加权源机制项；仅合成标签验证后验及反向，不接⑬完整任务损失、真实⑫标签或⑪总量。未引入旧VNOIP时间编码器和单独总量回归头，未启用ConCat似然。源截断正态均值数值尾部和ODE导数形状修正，attention有效键mask适配，详见migration_manifest.md。以下历史“生成路线未实施”由本节替代；用户已回传dbb8bd4服务器CPU组件及真实图集成PASS，对齐27条、神经检查2条，真实未来标签及任务训练仍未进行。
 
 ## 当前⑩实施范围（2026-10-16）
 

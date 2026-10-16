@@ -2,6 +2,8 @@
 
 本轮实现⑨模块及与①—⑦的接入，保留⑩作为并列基线。没有构造⑫真实未来标签、没有实现⑬任务训练、没有新增⑪总量接口。variational_terms仅暴露⑨必要的分项损失，用合成标签检查后验机制和梯度，不表示真实预测任务已训练。train.py仍是历史MMCas基线。
 
+2026-10-16服务器验收：用户回传dbb8bd430595a2f384a24d41ae687564ce3f8b53、torch 2.7.1+cu128、CPU，组件及真实图集成PASS；同源图对齐27条，神经检查2条。报告outputs/variational_validation_rdexmc1s/report.json。后验使用合成标签，real_future_labels=false、task_training=false。K=6/Tp=86400/等宽网格仍仅作验收配置。此次仅记录结果，无需重跑。
+
 ## 接口与数据流
 
 ```python
@@ -65,4 +67,4 @@ python -u tools/validate_variational.py \
 
 输出outputs/variational_validation_*/report.json、head.pth以及集成时model.pth。真实图样例上只验证先验接入；后验监督测试使用合成计数，报告明确real_future_labels=false、task_training=false。回传commit、命令和完整输出。
 
-本地验证状态：语法/来源检查通过，原有10项粉丝数据测试通过。本地没有torch/torchdiffeq，隔离环境依赖下载未完成，未执行上述神经数值脚本；不能把脚本中的assert当作已通过证据。服务器数值验收待回传。
+本地验证状态：语法/来源检查通过，原有10项粉丝数据测试通过。本地没有torch/torchdiffeq，未执行上述神经数值脚本；神经数值通过证据来自用户回传的服务器PASS，详见progress_and_validation.md。
