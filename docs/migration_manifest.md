@@ -2,7 +2,11 @@
 
 Local MMCas-AAAI sources, no Git metadata. Copyright headers retained; license file not found, status unconfirmed.
 
-①③ graph/event computations unchanged (AST check). ② adds masked mean after cg_back, including root. Original temporal source unchanged. ⑦ adapts standalone MultiTrendHead lines 70-92: projections, log1p integral and gated sum retained; three-way to two-way gating is an explicit algorithm variant. No follower, ConCat or future head migrated. Original forward prediction retained. README rewritten for new project; original requirements retained as historical inventory, not an install instruction.
+①③ graph/event computations unchanged (AST check). ② adds masked mean after cg_back, including root. Original temporal source unchanged. ⑦ retains standalone MultiTrendHead lines 70-92 projections/log1p integral/gated sum; both two-way ablation and three-way encoder now exist. Original forward prediction retained as historical baseline. No future head or task loss migrated. README describes current project; original requirements are historical inventory, not an install instruction.
+
+⑤ data_processing/follower_bins.py and model/utils/follower_data.py are new implementations for the user-confirmed event-bin semantics. Default L=6, complete observed events, 3 features (log1p known sum, log1p event count, known attribute ratio) are explicit configurable/engineering choices. Sidecars join graph caches via the original global mapping and validate split/label/event-time prefix. No row-based or cross-dataset fallback.
+
+⑥ model/follower.py derives from multitrend_reference.py lines 13-60. CausalResidualBlock methods are AST-identical, verified here; Conv1d projection, dilations 1/2/4, LayerNorm, residual GELU and learned missing embedding retained. Algorithm/interface adaptation: input 5->3, remove snapshot-specific first-three-channel cleaning; valid means prefix time-grid/padding, not attribute availability; read last real time bin including empty bins, all-attribute-missing samples use the missing vector. ThreeTrendFusion retains the source three-way gated sum but omits the future head. Reference snapshot is tools/reference_multitrend.py.
 
 | Source relative to MMCas-AAAI | SHA256 before migration | Action |
 |---|---|---|

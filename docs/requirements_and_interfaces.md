@@ -1,5 +1,13 @@
 # 已确认范围与接口
 
+## 当前实施范围（2026-10-16，⑤⑥⑦已授权）
+
+用户授权移植粉丝数据分箱、TCN和粉丝对应⑦；以当前Twitter数据为主。实现默认值：To=10800、L=6（可配置建议值）、完整观测事件、边界归前箱、根帖进入首箱、重复用户按事件累计。已知粉丝数求和，缺用户或无效计数另计缺失；3通道固定为log1p(已知粉丝和)、log1p(事件数)、属性已知比例。空箱比例1，属性全缺比例0，真实零粉丝仍已知。整体全缺返回学习缺失向量，不伪造历史。
+
+接口：fans_x float32[B,L,3]；fans_valid bool[B,L]为真实时间箱/尾部padding，空箱及缺属性箱均True；fans_observed bool[B]表示全序列有至少一条有效用户属性；z_f float[B,H]。元数据保留known_follower_sums/event_counts/known_counts/bin_complete。三路输出gate_weights[B,3]、condition[B,H]，两路消融仍提供。ConCat固定，未来头/损失未实施。新三通道是本轮工程选择，不声称学长逐项指定。
+
+粉丝sidecar按原始级联推文ID保存。FollowerCascadeData通过原同次global_10800.pkl映射到图缓存内部ID，检查split、原标签与观测图时间前缀；缺匹配报错，无按行拼接/换数据集回退。新Twitter先独立验证粉丝分支；原38样例的三路接入使用它自己的raw属性文件，分别报告，不能当成新大数据完整模型验收。命令见follower_runbook.md。以下历史“未授权/待定”说明由本节本轮实施约定替代。
+
 ## 粉丝趋势定义更正（2026-10-15，用户采纳学长回复）
 
 follower trend是观测时间分箱内各传播事件对应用户的粉丝数总和序列；不再采用同一根作者涨粉历史定义。以现有Twitter版本数据为主，暂不追查历史原始记录。new_preprocess2.py与dataset.py已读：用户属性为[(verified, followers_count, friends_count), 内部编号]，内部编号不是时间。给定事件用户ID、相对时间和粉丝属性即可按规则构造该分支，不需要作者多次快照。

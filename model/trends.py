@@ -1,4 +1,4 @@
-"""Graph + observed condition only; no follower or future prediction path."""
+"""Graph/ConCat condition encoders with optional event-bin follower branch."""
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -16,7 +16,7 @@ class GraphObservedFusion(nn.Module):
         self.observed = nn.Linear(obs_dim + intervals, hidden)
         self.gate = nn.Linear(2 * hidden, 2)
 
-    def forward(self, graph_z, h_obs, interval_integrals):
+    def project_branches(self, graph_z, h_obs, interval_integrals):
         if interval_integrals.shape != (graph_z.size(0), self.intervals):
             raise ValueError('Observed integrals must be [B,J]')
         if not torch.isfinite(interval_integrals).all() or (interval_integrals < -1e-6).any():
@@ -24,9 +24,29 @@ class GraphObservedFusion(nn.Module):
         g = F.gelu(self.graph(graph_z))
         o = F.gelu(self.observed(torch.cat(
             (h_obs, torch.log1p(interval_integrals.clamp_min(0))), dim=-1)))
+        return g, o
+
+    def forward(self, graph_z, h_obs, interval_integrals):
+        g, o = self.project_branches(graph_z, h_obs, interval_integrals)
         weights = self.gate(torch.cat((g, o), -1)).softmax(-1)
         condition = (torch.stack((g, o), dim=1) * weights[..., None]).sum(1)
         return {'condition': condition, 'gate_weights': weights}
+
+
+class ThreeTrendFusion(GraphObservedFusion):
+    """Reference three-way gating; event-bin TCN replaces old snapshot TCN."""
+    def __init__(self, graph_dim, obs_dim, intervals=1, hidden=64):
+        super().__init__(graph_dim, obs_dim, intervals, hidden)
+        from .follower import FollowerTCN
+        self.follower = FollowerTCN(input_dim=3, hidden=hidden)
+        self.gate = nn.Linear(3 * hidden, 3)
+
+    def forward(self, graph_z, h_obs, interval_integrals, fans_x, fans_valid, fans_observed):
+        g, o = self.project_branches(graph_z, h_obs, interval_integrals)
+        f = self.follower(fans_x, fans_valid, fans_observed)
+        weights = self.gate(torch.cat((g, o, f), -1)).softmax(-1)
+        condition = (torch.stack((g, o, f), dim=1) * weights[..., None]).sum(1)
+        return {'condition': condition, 'gate_weights': weights, 'z_f': f}
 
 
 class GraphObservedEncoder(nn.Module):
@@ -46,8 +66,21 @@ class GraphObservedEncoder(nn.Module):
                                         encoded['interval_integrals'])}
 
 
+class ThreeTrendEncoder(GraphObservedEncoder):
+    def __init__(self, backbone, hidden=64):
+        super().__init__(backbone, hidden)
+        self.fusion = ThreeTrendFusion(backbone.x_dim, backbone.temporal_model.hdim,
+                                      intervals=1, hidden=hidden)
+
+    def forward(self, *args, fans_x, fans_valid, fans_observed, **kwargs):
+        encoded = self.backbone.encode_observed(*args, **kwargs)
+        return {**encoded, **self.fusion(encoded['graph_z'], encoded['h_obs'],
+                                         encoded['interval_integrals'], fans_x,
+                                         fans_valid, fans_observed)}
+
+
 def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
-                        fusion_hidden=64):
+                        fusion_hidden=64, include_follower=False):
     """Build the upper path with ConCat; defaults match existing sample config."""
     from .spatiotemporal import MMCas
     from .gnn.gcn import SuperGAT
@@ -57,4 +90,5 @@ def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
                             otreg_strength=0.1)
     backbone = MMCas(temporal, SuperGAT(x_dim, x_dim, graph_heads),
                      SuperGAT(x_dim, x_dim, graph_heads), x_dim, y_dim)
-    return GraphObservedEncoder(backbone, hidden=fusion_hidden)
+    encoder_cls = ThreeTrendEncoder if include_follower else GraphObservedEncoder
+    return encoder_cls(backbone, hidden=fusion_hidden)

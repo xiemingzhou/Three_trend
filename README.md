@@ -1,6 +1,8 @@
 # Three_trend
 
-当前阶段：①②③④和图＋观测两路⑦。保留 MMCas 多模态两级图编码，新增有效节点摘要，接入ConCat的终点状态和累计强度积分，接通两路门控条件。粉丝、未来预测头和新训练目标尚未接入。
+当前阶段：①②③④已通过服务器上半部分验证；⑤⑥⑦粉丝分箱、TCN和三路融合已实现，服务器验收待执行。未来预测头和新任务训练目标尚未接入。
+
+粉丝本轮数据定义、来源与分步服务器命令见[⑤⑥⑦运行说明](docs/follower_runbook.md)。先处理当前新Twitter粉丝数据，再用原38条样例的同源数据验三路图接入，不能混拼两批级联。`build_upper_encoder(include_follower=True)`构建三路，默认False保留两路消融；时间支路均固定ConCat。
 
 主要入口：`model.trends.GraphObservedEncoder(backbone)`，其中 backbone 是原方式构建的 `MMCas`。参数与原 forward 相同，返回 `graph_z/node_mask/spatial_events/h_obs/interval_integrals/condition/gate_weights`。
 
@@ -13,10 +15,9 @@ cd /mnt/share/personal_space/xiemingzhou/projects
 git clone https://github.com/xiemingzhou/Three_trend.git
 cd Three_trend
 conda activate /home/xiemingzhou/.conda/envs/xmz_concat
-# 仅当此处尚不存在 data 时建立链接；已有目录先核查，不覆盖。
-ln -s /mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data data
+# data是本仓库数据目录；实际数据单独复制，不建立覆盖整个data的链接。
 git rev-parse HEAD
-OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -u tools/validate_upper.py --device cpu
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -u tools/validate_upper.py --data mmcas_Twitter --device cpu
 ```
 
 验证程序读取既有 `train_t10800_s100.pkl`，不安装依赖、不预处理、不运行训练。GPU 检查需先取得资源，再用 `--device cuda:0`。回传 commit、完整命令和输出/异常。

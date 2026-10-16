@@ -45,3 +45,18 @@ Twitter首次结构报告已由用户回传：925310757字节，三元组；part
 2026-10-15用户转发并采纳学长定义纠正：follower trend是观测期各时间箱的事件用户粉丝数总和，非同一作者涨粉历史。原先把历史快照视为必要输入的判断撤销；当前以现有Twitter数据为主。已修正本地学生指南和交接文档，并在仓库接口文档记录新语义、已撤销五通道及待定分箱/重复/根帖/mask规则。本轮只改文档，不改模型/预处理，不运行训练；此前上半部分PASS仍有效，粉丝分支仍未实施。
 
 2026-10-16用户回传后续确认：内部边界归前/后均可但需统一；重复用户粉丝按事件累计；根帖作者粉丝计入第一箱（原话“跟帖”按问题上下文解释为根帖）。本项目选择边界归前箱，I1=[0,a1]，后续(a_prev,a]；已更新接口与本地指南。6个30分钟箱仍为演示/建议，未独立确认为固定超参。真实样本手算含根帖为[694993,0,122,488,654,0]，总和696257。本轮仅文档更新，无代码/数据/训练变动；不重复上半部分验证。
+
+## 2026-10-16 ⑤⑥⑦代码移植
+
+用户授权开始粉丝分箱、TCN及三路融合。已实现data_processing/follower_bins.py、tools/prepare_follower.py、model/follower.py、model/utils/follower_data.py；model/trends.py新增ThreeTrendFusion/ThreeTrendEncoder及include_follower构建选项，ConCat仍固定。保留两路消融及原图/时间源码计算。未接未来头或任务损失，train.py仍是历史基线。
+
+语义：根帖进入首箱、用户按事件重复累计、边界归前箱。L=6和3通道为公开工程默认（可配置箱数），没有声称学长固定指定。使用完整观测事件而非图max_seq截断；已知粉丝部分和、事件数、已知比例共同输入，区分真实零/空箱/属性缺失/padding；全属性缺失用学习向量。与原参考相比，因果残差块计算原样保留，五通道清洗和最后有效快照读出改为新分箱语义。详细来源见migration_manifest.md。
+
+已执行本地检查：
+
+- bundled Python，torch/PyG/torchdiffeq均缺失，NumPy可用。10项纯数据unittest通过，含用户真实样本手算、边界/重复/根帖、未来事件不影响观测、缺失/零/空箱、无效值、ID和完整观测不受max_seq截断。
+- tools/prepare_follower.py处理原本地38条真实raw文件成功，SHA256与交接一致；288个观测事件（含根帖）属性全部有效，无缺失/无效计数。缓存outputs/local_follower_stage1_20261016.pkl，未入Git。
+- 独立按6个显式时间区间直接遍历原始事件求和，与全部38条sidecar结果相等。记录docs/follower_local_validation.json。
+- 静态解析44个Python文件（原GraphWave辅助文件Python2语法遗留单列），原图编码AST及参考因果块AST对照通过；神经网络没有在本地执行。
+
+服务器待执行：新Twitter全量粉丝sidecar及TCN/三路融合验证；原38样例同源sidecar+global映射的真实图三路接入（分开报告）。新24639条数据不能按行接旧38条图缓存；缺匹配直接失败。tools/validate_follower.py准备了因果/padding/缺失/同权重源块、真实输入、梯度更新及磁盘checkpoint重加载，准备脚本不等于通过。分步命令见follower_runbook.md。新大数据多模态图缓存/图片未核查，未声称其完整图模型已跑通。尚无粉丝增益或任务训练结论。

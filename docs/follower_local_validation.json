@@ -1,0 +1,24 @@
+{
+  "date": "2026-10-16",
+  "location": "local Windows bundled Python; no torch",
+  "pure_data_tests": 10,
+  "independent_raw_bin_checks": 38,
+  "source": {
+    "path": "..\\MMCas-AAAI\\data\\Twitter\\datasets.pkl",
+    "sha256": "0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7",
+    "bytes": 352724,
+    "attribute_time": "not recorded; dataset-level attribute protocol"
+  },
+  "summary": {
+    "cascades": 38,
+    "observed_events_including_roots": 288,
+    "known_attribute_events": 288,
+    "known_event_ratio": 1.0,
+    "missing_user_events": 0,
+    "invalid_count_events": 0,
+    "all_missing_cascades": 0
+  },
+  "real_sample_output": "outputs/local_follower_stage1_20261016.pkl",
+  "neural_forward_backward": "NOT RUN (torch/PyG/torchdiffeq unavailable)",
+  "new_twitter_data": "NOT AVAILABLE LOCALLY; server preparation/verification pending"
+}
