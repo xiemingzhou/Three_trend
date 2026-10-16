@@ -8,7 +8,7 @@ data_processing/future_labels.py独立构建raw-ID标签，源窗口语义沿用
 
 FutureTargetData包装同源FollowerCascadeData，核对原始SHA、To、级联/根作者、完整观测数及旧未来总量，不重新划分、不按行拼接。future_collate_fn将int64目标单独放在targets（[B,K]/[B]/[B,K]），从model_inputs移除legacy标签；不新增预测字段或训练行为。expected_config必填，必须与任务一致。真实标签虽可用于后续⑨后验，本轮不运行真实后验训练。
 
-本地27项纯数据测试通过；原38条真实事件独立重数通过，未来602次、观测250次转发。实际旧global映射/图/粉丝三个划分及torch collate待服务器验收，见future_labels_runbook.md。⑪⑬未实施，现有模型及train.py不变。
+本地27项纯数据测试通过；原38条真实事件独立重数通过，未来602次、观测250次转发。用户已回传145322b服务器PASS：全部38条旧总量一致，图/粉丝/目标按原train/valid/test的27/6/5条全部对齐，torch collate形状及目标隔离通过。未来转发各划分465/92/45。见future_labels_runbook.md；⑪⑬未实施，未执行模型前向或任务训练。
 
 ## 当前⑨实施范围（2026-10-16）
 

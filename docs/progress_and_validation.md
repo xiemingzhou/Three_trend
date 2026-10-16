@@ -6,7 +6,9 @@
 
 本地27项纯数据测试通过（原10项+新增17项）。原38条真实数据CLI构建与独立逐区间重数通过：观测转发250、未来转发602、未来各箱总计[237,113,53,62,70,67]、Tp之后197次、零未来级联0。原始SHA256=0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7，352724字节；config SHA256=5cbd62e74292439bafae94888d2880aed2faeb78682d6987598412e97a901f94。本地最新报告outputs/future_labels_validation_nav4vzi8/report.json，commit字段null（本地脚本子进程无Git身份读取权限），未伪造提交绑定；代码版本以本轮实际提交为准。另验证重复prepare退出码2且标签文件SHA不变，拒绝覆盖有效。静态来源检查通过58个Python文件。
 
-本地没有旧global映射/图缓存或torch，实际旧总量核对与train/valid/test全量接入、torch collate待用户执行future_labels_runbook.md命令。当前label-only PASS不等于图接入PASS；采集窗口完备性无时间元数据证明，记录coverage限制。⑪预测汇总与⑬任务损失/训练未实施。
+本地没有旧global映射/图缓存或torch，本地结果仅为label-only PASS。随后用户通过附件回传服务器源码145322b1db113fb629832c206c830f8183a61e1c、status=PASS/step=12、graph integration=True。prepare的legacy_audit及validate均确认全部38条旧总量一致、映射外记录0；train/valid/test分别27/6/5条，每条目标接入检查通过，未来转发分别465/92/45，总计602。targets_separate_from_model_inputs=true，model_forward_performed=false，real_future_labels=true，task_training=false，prediction_total_or_cumulative_implemented=false。
+
+服务器报告outputs/future_labels_validation_e65w7pwf/report.json，依据用户附件输出记录，未直接读取服务器文件，未提供独立退出码或torch版本。global_10800.pkl SHA256=752e78bbc6370c6b33c17642fc6ad9d8020b6eec5a134c5058875bc6e6eca8c7，96710字节；原始数据和时间配置SHA与本地一致。datasets.py:25仍有原Tensor构造性能警告，不影响PASS。采集窗口完备性仍无时间元数据证明，保留coverage限制。⑫当前样例标签与数据接入验收完成，⑪预测汇总与⑬任务损失/训练未实施。本次仅记录结果，无需重跑。
 
 ## ⑨本轮状态（2026-10-16）
 
