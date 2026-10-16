@@ -4,7 +4,11 @@
 
 新增无参数共享sum/cumsum读出，对应参考MultiTrendHead表达式；⑨⑩模型返回total和cumulative_increment，⑨保留同次采样汇总；未改变原bins、编码器、源网络参数结构、标签或train.py。旧⑨⑩脚本同步检查新增字段，⑫报告字段改为prediction_summary_checked=false以限定数据验收范围。⑬未接入。
 
-本地语法/来源检查通过60个Python文件，⑪sum/cumsum表达式与参考AST一致，静态报告见local_static_check.txt；既有27项纯数据测试通过。无torch/PyG/torchdiffeq，本轮手算值/梯度、真实两路线与重加载数值脚本尚未执行，不能标为数值PASS。服务器使用已验收⑫config/同源数据，通过prediction_summary_runbook.md运行，无需重做原MMCas训练或数据预处理。
+本地语法/来源检查通过60个Python文件，⑪sum/cumsum表达式与参考AST一致，静态报告见local_static_check.txt；既有27项纯数据测试通过。本地无torch/PyG/torchdiffeq，未执行神经数值脚本；通过证据来自用户回传的下述服务器输出。
+
+用户回传源码63c84aa6540c97a10856b00c7a7b6bbd44eb4458，torch 2.7.1+cu128，CPU，status=PASS/step=11；deterministic和variational均PASS，B=1/不等长批次、梯度更新、磁盘严格重加载通过，⑨samples=3。对齐27条训练记录，神经检查1394185680750747651、1389795720861863944。原始SHA=0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7、352724字节，目标config SHA=5cbd62e74292439bafae94888d2880aed2faeb78682d6987598412e97a901f94，与已验收⑫一致。
+
+通过范围：手算总量/累计/导数、零值/K=1/批次/采样与dtype、原始计数空间采样均值、原bins保持、预测无未来目标输入、汇总诊断梯度/更新及state_dict重加载。两路线historical_checkpoint均null，未测试读取真实旧checkpoint；不能将本轮磁盘重加载描述为旧文件加载验证。报告outputs/prediction_summary_validation_7uml3ypi/report.json，依据用户粘贴输出记录，未直接访问服务器文件或获取独立退出码。原datasets.py:25性能警告仍有，不影响PASS。task_training=false、real_target_supervision_performed=false；⑬任务训练及预测效果未验证。本次仅更新文档，无需重跑。
 
 ## ⑫本轮状态（2026-10-16）
 

@@ -6,7 +6,7 @@
 
 ⑨保留原采样分箱，另返回sample_total[M,B]和sample_cumulative_increment[M,B,K]；点预测基于原始计数空间样本均值，同一次采样产生所有汇总字段。内部prior_path/posterior_path也包含total/cumulative_increment，原K+1轨迹诊断不变。⑨先验/后验/ODE计算和损失分项不变。旧state_dict结构不变，重加载验证固定noise。
 
-本轮时间任务来自已验收⑫标签config（To=10800/Tp=86400/K=6等宽、边界归前），不新建时间配置。旧⑨⑩验收脚本的“总量字段不存在”断言改为一致性检查；⑫脚本用prediction_summary_checked=false明确只验证数据、不检查预测汇总。以下历史“⑪未实现”状态由本节替代。服务器⑪数值验收待回传，命令见prediction_summary_runbook.md；未接任务损失或真实标签训练。
+本轮时间任务来自已验收⑫标签config（To=10800/Tp=86400/K=6等宽、边界归前），不新建时间配置。旧⑨⑩验收脚本的“总量字段不存在”断言改为一致性检查；⑫脚本用prediction_summary_checked=false明确只验证数据、不检查预测汇总。以下历史“⑪未实现”状态由本节替代。用户已回传63c84aa服务器CPU两路线PASS，3次先验采样、汇总/梯度更新/磁盘重加载通过；历史checkpoint未提供。详见prediction_summary_runbook.md；未接任务损失或真实标签训练。
 
 ## 当前⑫实施范围与时间任务确认（2026-10-16）
 

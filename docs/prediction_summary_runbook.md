@@ -2,6 +2,8 @@
 
 当前范围仅⑪：复用已验收①—⑦/⑨/⑩，新增共享的无参数读出。⑫真实标签和数据接入已通过服务器验收；⑬任务损失/训练未实施，train.py不变。⑫标签中的future_increment/future_cumulative是监督，本页total/cumulative_increment是预测，名称与用途分开。
 
+服务器验收已通过：用户回传63c84aa6540c97a10856b00c7a7b6bbd44eb4458、torch 2.7.1+cu128、CPU，两路线均PASS；⑨采样3次，对齐27条训练记录、检查2条不等长样例。报告outputs/prediction_summary_validation_7uml3ypi/report.json。历史checkpoint均未提供，仅验证本轮保存/严格重加载；task_training=false、real_target_supervision_performed=false。本次文档记录无需重跑。
+
 ## 计算和接口
 
 model/prediction.py::summarize_bins来源multitrend_reference.py::MultiTrendHead的sum/cumsum。两条表达式AST一致；新增输入/溢出检查，不增加可学习参数或buffer。接受有限非负浮点bins[B,K]或采样bins[M,B,K]，保持原始bins、梯度、dtype/device。total=bins.sum(-1)，cumulative_increment=bins.cumsum(-1)。不取整、不再逆log、不加观测转发数。
@@ -45,4 +47,4 @@ python -u tools/validate_prediction_summary.py \
 
 检查：手算[2,3,0,4]总量/累计和导数[5,4,3,2]，全零/K=1、B=1/批次、采样维、dtype/device、拒绝非有限/负值/溢出；两路线真实图接入、⑩bins与原head逐元素一致；⑨采样均值/每采样汇总、与ODE诊断轨迹一致；拒绝未来目标/旧标签无效；汇总梯度传到头、粉丝、观测融合、图编码；磁盘严格重加载。梯度/更新使用汇总值平方的诊断目标，不是⑬任务损失。
 
-输出outputs/prediction_summary_validation_*/report.json、deterministic.pth、variational.pth。回传完整结果和commit。本地缺torch/PyG/torchdiffeq，只能做语法/来源AST及既有27项纯数据测试；本轮⑪数值验收待服务器执行，不将脚本assert视为已通过。
+输出outputs/prediction_summary_validation_*/report.json、deterministic.pth、variational.pth。本地缺torch/PyG/torchdiffeq，只执行语法/来源AST及既有27项纯数据测试；⑪数值通过证据来自用户回传的服务器PASS，详见progress_and_validation.md。
