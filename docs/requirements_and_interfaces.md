@@ -6,7 +6,7 @@
 
 默认权重bin=1、KL=.001、alignment=.001、posterior/prior reconstruction=1均为可配置工程起点，不标为学长指定或调参结果。训练每批一对先验/后验采样；验证/测试只predict，用ID种子固定先验噪声、计数空间均值，标签仅计算评价指标。继承ActNorm仅在TRAIN观测初始化。保留原划分和传导式图设置，不重新混拼新Twitter数据。
 
-tools/train_trends.py单设备AdamW、裁剪、逐轮训练/验证、验证总量log2 MSLE选模/早停、选定best后评一次测试（可skip）。保存模型/优化器、任务和数据指纹、epoch/selection/history及Python/NumPy/torch/loader/实际CUDA设备RNG，支持同配置同设备epoch边界续训。tools/validate_training.py做两条真实训练样例的少量监督更新、参数组/优化器RNG连续性和先验评价隔离；本地31项纯数据/配置测试通过，神经数值尚待服务器。以下历史“⑬未实现”由本节替代；实现不等于已训练成功，详见training_runbook.md。
+tools/train_trends.py单设备AdamW、裁剪、逐轮训练/验证、验证总量log2 MSLE选模/早停、选定best后评一次测试（可skip）。保存模型/优化器、任务和数据指纹、epoch/selection/history及Python/NumPy/torch/loader/实际CUDA设备RNG，支持同配置同设备epoch边界续训。用户2026-10-17回传731e485服务器CPU两路线PASS：各2条真实训练样例、3步更新+1步续训对照，图/粉丝/ConCat及各自未来头均更新，6条验证仅先验、标签扰动不影响预测。小样例监督闭环已验收；完整27条逐epoch训练入口及完整epoch续训流程尚未运行，测试未评估，无效果结论。本地31项纯数据/配置测试通过，详见training_runbook.md。以下历史“⑬未实现”由本节替代。
 
 ## 当前⑪实施范围（2026-10-16）
 

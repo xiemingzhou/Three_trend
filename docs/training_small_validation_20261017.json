@@ -1,0 +1,190 @@
+{
+  "status": "PASS",
+  "step": "13",
+  "commit": "731e4855f14b370b127d2f6c028009020e7da59d",
+  "torch": "2.7.1+cu128",
+  "device": "cpu",
+  "task_config": {
+    "observation_seconds": 10800.0,
+    "prediction_seconds": 86400.0,
+    "future_bins": 6,
+    "binning": "equal_width",
+    "boundaries_seconds": [
+      10800.0,
+      23400.0,
+      36000.0,
+      48600.0,
+      61200.0,
+      73800.0,
+      86400.0
+    ],
+    "tau_edges": [
+      0.16666666666666666,
+      0.3333333333333333,
+      0.5,
+      0.6666666666666666,
+      0.8333333333333334,
+      1.0
+    ],
+    "boundary_rule": "(left,right]; internal boundary belongs to earlier bin",
+    "root_counted": false,
+    "repeat_user_policy": "per_event",
+    "duplicate_event_policy": "error",
+    "full_event_records": true,
+    "target_scale": "raw integer count"
+  },
+  "source": {
+    "path": "/mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/datasets.pkl",
+    "sha256": "0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7",
+    "bytes": 352724
+  },
+  "target_config_sha256": "5cbd62e74292439bafae94888d2880aed2faeb78682d6987598412e97a901f94",
+  "objective_weights": {
+    "bin_weight": 1.0,
+    "gaussian_kl_weight": 0.001,
+    "terminal_alignment_weight": 0.001,
+    "posterior_reconstruction_weight": 1.0,
+    "prior_reconstruction_weight": 1.0
+  },
+  "routes": {
+    "deterministic": {
+      "status": "PASS",
+      "real_training_steps": 3,
+      "resume_continuation_steps": 1,
+      "trained_raw_ids": [
+        "1394185680750747651",
+        "1389795720861863944"
+      ],
+      "history": [
+        {
+          "step": 0,
+          "loss_terms": {
+            "objective": 20.554887771606445,
+            "pop": 14.410819053649902,
+            "bins": 6.144068241119385
+          },
+          "preclip_gradient_norm": 5.2147674560546875
+        },
+        {
+          "step": 1,
+          "loss_terms": {
+            "objective": 1.7452473640441895,
+            "pop": 1.0449613332748413,
+            "bins": 0.7002860903739929
+          },
+          "preclip_gradient_norm": 2.9528043270111084
+        },
+        {
+          "step": 2,
+          "loss_terms": {
+            "objective": 20.02334213256836,
+            "pop": 13.980582237243652,
+            "bins": 6.042760848999023
+          },
+          "preclip_gradient_norm": 5.570949554443359
+        }
+      ],
+      "validation": {
+        "pop": 2.231284260749817,
+        "bins": 1.5513180096944172,
+        "total_mae": 11.103949705759684,
+        "cascades": 6,
+        "prediction_objective": 3.782602270444234,
+        "posterior_used": false,
+        "samples": null
+      },
+      "optimizer_rng_reload": true,
+      "prediction_independent_of_validation_targets": true,
+      "updated_parameter_groups": [
+        "graph",
+        "follower",
+        "observed_fusion",
+        "concat",
+        "head"
+      ],
+      "test_evaluated": false
+    },
+    "variational": {
+      "status": "PASS",
+      "real_training_steps": 3,
+      "resume_continuation_steps": 1,
+      "trained_raw_ids": [
+        "1394185680750747651",
+        "1389795720861863944"
+      ],
+      "history": [
+        {
+          "step": 0,
+          "loss_terms": {
+            "objective": 90.23985290527344,
+            "pop": 31.01766014099121,
+            "bins": 8.144088745117188,
+            "gaussian_kl": 0.006978475488722324,
+            "terminal_alignment": 0.38017261028289795,
+            "posterior_reconstruction": 25.342025756835938,
+            "prior_reconstruction": 25.735689163208008
+          },
+          "preclip_gradient_norm": 24.72030258178711
+        },
+        {
+          "step": 1,
+          "loss_terms": {
+            "objective": 22.046127319335938,
+            "pop": 9.205103874206543,
+            "bins": 1.8898773193359375,
+            "gaussian_kl": 0.007613359019160271,
+            "terminal_alignment": 0.2653525173664093,
+            "posterior_reconstruction": 5.544373512268066,
+            "prior_reconstruction": 5.406498908996582
+          },
+          "preclip_gradient_norm": 14.57989501953125
+        },
+        {
+          "step": 2,
+          "loss_terms": {
+            "objective": 88.65470886230469,
+            "pop": 29.98703956604004,
+            "bins": 8.08680248260498,
+            "gaussian_kl": 0.008593477308750153,
+            "terminal_alignment": 0.3226464092731476,
+            "posterior_reconstruction": 25.401235580444336,
+            "prior_reconstruction": 25.17930030822754
+          },
+          "preclip_gradient_norm": 30.52149200439453
+        }
+      ],
+      "validation": {
+        "pop": 11.318579196929932,
+        "bins": 2.9024956623713174,
+        "total_mae": 14.975481669108072,
+        "cascades": 6,
+        "prediction_objective": 14.221074859301249,
+        "posterior_used": false,
+        "samples": 3
+      },
+      "optimizer_rng_reload": true,
+      "prediction_independent_of_validation_targets": true,
+      "updated_parameter_groups": [
+        "graph",
+        "follower",
+        "observed_fusion",
+        "concat",
+        "prior",
+        "posterior",
+        "ode_decoder",
+        "ode_hidden",
+        "curve"
+      ],
+      "test_evaluated": false
+    }
+  },
+  "joined_training_cascades": 27,
+  "joined_validation_cascades": 6,
+  "task_training": true,
+  "real_target_supervision_performed": true,
+  "full_dataset_training": false,
+  "tpp_enabled": false,
+  "test_used_for_selection": false,
+  "effectiveness_claim": false,
+  "evidence": "hand log2 losses/derivatives; source objective parity; no broadcast/target gradients; real train-mode prior/posterior loss; encoder/head updates; optimizer+RNG continuation; prior-only repeatable validation"
+}

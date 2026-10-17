@@ -2,6 +2,8 @@
 
 本轮接入真实⑫标签训练，复用已验收①—⑦/⑨—⑫。新增model/objectives.py、training/config.py、training/engine.py、tools/train_trends.py和tools/validate_training.py；原train.py仍为历史MMCas基线，既有模型/ODE/编码器不改。新Twitter全量图缓存尚未生成；以下均使用同源原38条样例及原27/6/5划分，沿用原传导式图设置，仅用于工程闭环，不构成预测效果结论。
 
+2026-10-17小样例服务器验收已通过：用户回传731e4855f14b370b127d2f6c028009020e7da59d、torch 2.7.1+cu128、CPU，两路线各3步真实标签更新和1步续训对照PASS，6条验证只用先验，测试未评估。报告outputs/training_validation_z4d0ty8u/report.json；完整回传保存在training_small_validation_20261017.json。尚未执行本页完整27条逐epoch训练和完整CLI的epoch恢复流程。本次仅文档记录，无需重跑小样例验收。
+
 ## 损失
 
 ⑩：L=pop+bin_weight*bins。pop=mean((log2(1+预测总量)-log2(1+真实总量))²)，bins为同样log2空间逐箱MSE，均与参考multitrend_reference.losses表达式AST一致。总量始终取分箱之和，不新增总量回归头；原get_msle不改。新损失要求总量双方[B]，拒绝[B,1]广播；标签保持原始整数计数，验证分箱/总量/累计一致后detach并转换为预测dtype/device。零标签合法。
@@ -78,4 +80,4 @@ checkpoint保存模型、优化器、轮数、best/stale/history、任务与数�
 
 ## 本地验证边界
 
-本地31项纯数据/配置测试通过（原27项加4项权重/模型配置检查）。本地缺torch/PyG/torchdiffeq，尚未执行新增loss、真实训练或checkpoint数值脚本；语法/来源AST通过不能替代服务器验收。完整训练入口和小样例验收都需服务器执行后记录结果。原38条只用于管线与拟合检查，不承担论文效果结论。
+本地31项纯数据/配置测试通过（原27项加4项权重/模型配置检查）。本地缺torch/PyG/torchdiffeq，未执行新增神经数值脚本；loss/真实小样例训练/优化器与RNG恢复的数值通过证据来自上述用户服务器回传。完整训练入口仍待服务器执行后记录结果。原38条只用于管线与拟合检查，不承担论文效果结论。

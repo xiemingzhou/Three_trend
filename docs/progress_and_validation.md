@@ -2,9 +2,21 @@
 
 ## ⑬本轮状态（2026-10-16）
 
+### 2026-10-17服务器小样例监督验收
+
+用户通过附件回传源码731e4855f14b370b127d2f6c028009020e7da59d、torch 2.7.1+cu128、CPU，status=PASS/step=13，两路线均PASS。完整结构化输出保存为training_small_validation_20261017.json，原报告路径outputs/training_validation_z4d0ty8u/report.json；依据用户粘贴输出记录，未直接读取服务器文件或获取独立退出码。
+
+对齐训练27条、验证6条；实际训练ID为1394185680750747651、1389795720861863944，各路线3步真实监督更新并检查1步续训。B=2/B=1交替，不能将20.55→1.75→20.02或90.24→22.05→88.65当作同一批次的连续学习曲线。手算/参考loss与解析梯度、无广播/标签梯度、实际train模式训练、模型+优化器+Python/NumPy/torch/loader RNG恢复后的续训一致性均通过；⑨验证只使用先验且3次采样，改变验证标签不改变预测。
+
+更新参数组：两路线图、粉丝、观测融合、ConCat；⑩还包含未来头，⑨包含先验/后验、ODE解码/隐状态与数量曲线编码。验证pop/bins分别为⑩2.231284260749817/1.5513180096944172、⑨11.318579196929932/2.9024956623713174；仅少步训练后的管线观测值，不能据此比较方法优劣。⑨总objective含额外重构/KL项，不能直接与⑩的objective比较。preclip_gradient_norm为裁剪前值，大于5与已配置裁剪并不矛盾。
+
+task_training=true、real_target_supervision_performed=true、full_dataset_training=false、tpp_enabled=false、test_used_for_selection=false、effectiveness_claim=false；测试集未评估。原始SHA=0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7、352724字节；config SHA=5cbd62e74292439bafae94888d2880aed2faeb78682d6987598412e97a901f94，与既有标签一致。datasets.py:25原Tensor构造性能警告仍有，不影响PASS。完整27条逐epoch训练/选模和完整训练CLI的epoch续训尚待执行；本次仅记录，无需重跑已通过小样例验收。
+
+### 实现与本地检查历史
+
 已新增严格形状/计数校验的log2总量/分箱监督和VNOIP先验任务监督+四项变分损失，独立单设备训练、验证选模、最后测试、断点续训入口。默认权重可配置并记录，不是效果结论。原train.py及模型/ODE源码未改，ConCat似然关闭。ActNorm仅在训练观测上初始化，验证/测试只先验。
 
-本地31项纯数据/配置测试通过，语法/来源检查通过67个Python文件，总量/分箱log2 MSE表达式与参考AST一致。本地无torch/PyG/torchdiffeq，尚未执行⑬新增loss、训练/优化器/RNG恢复数值检查。小样例服务器验收将使用真实任务损失，因此回传task_training=true但full_dataset_training=false；此前task_training=false的平方诊断记录保留，不混为同一次训练。完整原27条训练入口也已提供，实际执行结果待回传。不得将实现或脚本assert记为训练已通过。
+本地31项纯数据/配置测试通过，语法/来源检查通过67个Python文件，总量/分箱log2 MSE表达式与参考AST一致。本地无torch/PyG/torchdiffeq，未执行神经训练数值检查；小样例数值通过证据来自上述服务器回传。此前task_training=false的平方诊断记录保留，不混为同一次训练。完整原27条训练入口也已提供，实际执行结果待回传。
 
 ## ⑪本轮状态（2026-10-16）
 
