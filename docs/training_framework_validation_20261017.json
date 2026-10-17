@@ -1,0 +1,328 @@
+{
+  "recorded_date": "2026-10-17",
+  "server_output_directory": "outputs/framework_c3u63O",
+  "evidence_scope": "User-supplied console reports and epoch histories; server checkpoints and per-cascade predictions not independently retrieved.",
+  "log_consistency_checks": "PASS: same source/config fingerprints; 27/6/5 splits; 2 epochs / 14 steps each; resume paths; validation-only best; no evaluation posterior; finite values; weighted objective arithmetic.",
+  "routes": {
+    "deterministic": {
+      "history": [
+        {
+          "epoch": 0,
+          "optimizer_steps": 14,
+          "train": {
+            "objective": 3.4527297108261674,
+            "pop": 2.0292549890776477,
+            "bins": 1.4234746738716408
+          },
+          "validation": {
+            "pop": 1.296606421470642,
+            "bins": 1.358588417371114,
+            "total_mae": 9.177135626475016,
+            "cascades": 6,
+            "prediction_objective": 2.655194838841756,
+            "posterior_used": false,
+            "samples": null
+          },
+          "best_epoch": 0,
+          "best_validation_pop": 1.296606421470642,
+          "last_preclip_gradient_norm": 4.674622058868408,
+          "seconds": 9.034316577017307
+        },
+        {
+          "epoch": 1,
+          "optimizer_steps": 14,
+          "train": {
+            "objective": 2.8896113369199963,
+            "pop": 1.5755990263488557,
+            "bins": 1.3140122713866058
+          },
+          "validation": {
+            "pop": 1.3568716446558635,
+            "bins": 1.3961303234100342,
+            "total_mae": 9.670096079508463,
+            "cascades": 6,
+            "prediction_objective": 2.753001968065898,
+            "posterior_used": false,
+            "samples": null
+          },
+          "best_epoch": 0,
+          "best_validation_pop": 1.296606421470642,
+          "last_preclip_gradient_norm": 23.68276023864746,
+          "seconds": 9.008390756323934
+        }
+      ],
+      "report": {
+        "route": "deterministic",
+        "task_config": {
+          "observation_seconds": 10800.0,
+          "prediction_seconds": 86400.0,
+          "future_bins": 6,
+          "binning": "equal_width",
+          "boundaries_seconds": [
+            10800.0,
+            23400.0,
+            36000.0,
+            48600.0,
+            61200.0,
+            73800.0,
+            86400.0
+          ],
+          "tau_edges": [
+            0.16666666666666666,
+            0.3333333333333333,
+            0.5,
+            0.6666666666666666,
+            0.8333333333333334,
+            1.0
+          ],
+          "boundary_rule": "(left,right]; internal boundary belongs to earlier bin",
+          "root_counted": false,
+          "repeat_user_policy": "per_event",
+          "duplicate_event_policy": "error",
+          "full_event_records": true,
+          "target_scale": "raw integer count"
+        },
+        "source": {
+          "path": "/mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/datasets.pkl",
+          "sha256": "0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7",
+          "bytes": 352724
+        },
+        "data_identity": {
+          "raw_sha256": "0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7",
+          "raw_bytes": 352724,
+          "target_config_sha256": "5cbd62e74292439bafae94888d2880aed2faeb78682d6987598412e97a901f94",
+          "target": {
+            "sha256": "9e5cec25f245931f29721ba5384ec2b90f81c749c2ca252df05fae36cfdc8e5e",
+            "bytes": 5690
+          },
+          "follower": {
+            "sha256": "566d72617e9e9242439449a249e428cb30c2a788feeb6ad17b20c4d2f10fff5e",
+            "bytes": 17764
+          },
+          "global": {
+            "sha256": "752e78bbc6370c6b33c17642fc6ad9d8020b6eec5a134c5058875bc6e6eca8c7",
+            "bytes": 96710
+          },
+          "graph_train": {
+            "sha256": "0a35d7e7adeebb4cd63e66683f55512beb042083ecde292f6210245e6c37cfb6",
+            "bytes": 2270091
+          },
+          "graph_valid": {
+            "sha256": "1b94341ca9db8c176ca5ef89201fa0fcecef78a33d994ae6f6ba1a5e6bfdb96c",
+            "bytes": 273528
+          },
+          "graph_test": {
+            "sha256": "2b5076ea8135ef38fd4c7d9f51cb64e0d6f022590ba28df52eeed1bd72953110",
+            "bytes": 739684
+          }
+        },
+        "training_config": {
+          "batch_size": 2,
+          "lr": 0.001,
+          "weight_decay": 1e-06,
+          "clip_norm": 5.0,
+          "patience": 10,
+          "eval_samples": 4,
+          "seed": 7,
+          "max_seq": 100
+        },
+        "objective_weights": {
+          "bin_weight": 1.0,
+          "gaussian_kl_weight": 0.001,
+          "terminal_alignment_weight": 0.001,
+          "posterior_reconstruction_weight": 1.0,
+          "prior_reconstruction_weight": 1.0
+        },
+        "commit": "8392691340ca6f04bda74a7e2bd3a19090bc478d",
+        "resume": "outputs/framework_c3u63O/deterministic/last.pth",
+        "device": "cpu",
+        "torch": "2.7.1+cu128",
+        "tpp_enabled": false,
+        "train_cascades": 27,
+        "valid_cascades": 6,
+        "status": "COMPLETE",
+        "task_training": true,
+        "real_target_supervision_performed": true,
+        "completed_epochs": 2,
+        "best_epoch": 0,
+        "best_validation_pop": 1.296606421470642,
+        "test": {
+          "pop": 0.4102974761277437,
+          "bins": 0.8941048443317413,
+          "total_mae": 2.9972376823425293,
+          "cascades": 5,
+          "prediction_objective": 1.304402320459485,
+          "posterior_used": false,
+          "samples": null
+        },
+        "selection_metric": "validation prior-only log2 total MSLE",
+        "test_used_for_selection": false,
+        "sample_dataset_effectiveness_claim": false
+      }
+    },
+    "variational": {
+      "history": [
+        {
+          "epoch": 0,
+          "optimizer_steps": 14,
+          "train": {
+            "objective": 22.83281813727485,
+            "pop": 8.430317115918216,
+            "bins": 2.233528353549816,
+            "gaussian_kl": 0.32175782160764493,
+            "terminal_alignment": 0.3155747122234768,
+            "posterior_reconstruction": 6.055311348703173,
+            "prior_reconstruction": 6.113023771180047
+          },
+          "validation": {
+            "pop": 2.103054324785868,
+            "bins": 1.7578086455663045,
+            "total_mae": 10.972691694895426,
+            "cascades": 6,
+            "prediction_objective": 3.860862970352173,
+            "posterior_used": false,
+            "samples": 4
+          },
+          "best_epoch": 0,
+          "best_validation_pop": 2.103054324785868,
+          "last_preclip_gradient_norm": 8.837027549743652,
+          "seconds": 15.450361553579569
+        },
+        {
+          "epoch": 1,
+          "optimizer_steps": 14,
+          "train": {
+            "objective": 8.480230384402805,
+            "pop": 1.9497994041001354,
+            "bins": 2.217141729814035,
+            "gaussian_kl": 59.51662964291043,
+            "terminal_alignment": 0.38629384614803175,
+            "posterior_reconstruction": 1.8943352633052402,
+            "prior_reconstruction": 2.3590507628741086
+          },
+          "validation": {
+            "pop": 1.6540008584658306,
+            "bins": 1.6695722341537476,
+            "total_mae": 9.926502068837484,
+            "cascades": 6,
+            "prediction_objective": 3.3235730926195783,
+            "posterior_used": false,
+            "samples": 4
+          },
+          "best_epoch": 1,
+          "best_validation_pop": 1.6540008584658306,
+          "last_preclip_gradient_norm": 116.15167999267578,
+          "seconds": 15.65880578942597
+        }
+      ],
+      "report": {
+        "route": "variational",
+        "task_config": {
+          "observation_seconds": 10800.0,
+          "prediction_seconds": 86400.0,
+          "future_bins": 6,
+          "binning": "equal_width",
+          "boundaries_seconds": [
+            10800.0,
+            23400.0,
+            36000.0,
+            48600.0,
+            61200.0,
+            73800.0,
+            86400.0
+          ],
+          "tau_edges": [
+            0.16666666666666666,
+            0.3333333333333333,
+            0.5,
+            0.6666666666666666,
+            0.8333333333333334,
+            1.0
+          ],
+          "boundary_rule": "(left,right]; internal boundary belongs to earlier bin",
+          "root_counted": false,
+          "repeat_user_policy": "per_event",
+          "duplicate_event_policy": "error",
+          "full_event_records": true,
+          "target_scale": "raw integer count"
+        },
+        "source": {
+          "path": "/mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/datasets.pkl",
+          "sha256": "0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7",
+          "bytes": 352724
+        },
+        "data_identity": {
+          "raw_sha256": "0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7",
+          "raw_bytes": 352724,
+          "target_config_sha256": "5cbd62e74292439bafae94888d2880aed2faeb78682d6987598412e97a901f94",
+          "target": {
+            "sha256": "9e5cec25f245931f29721ba5384ec2b90f81c749c2ca252df05fae36cfdc8e5e",
+            "bytes": 5690
+          },
+          "follower": {
+            "sha256": "566d72617e9e9242439449a249e428cb30c2a788feeb6ad17b20c4d2f10fff5e",
+            "bytes": 17764
+          },
+          "global": {
+            "sha256": "752e78bbc6370c6b33c17642fc6ad9d8020b6eec5a134c5058875bc6e6eca8c7",
+            "bytes": 96710
+          },
+          "graph_train": {
+            "sha256": "0a35d7e7adeebb4cd63e66683f55512beb042083ecde292f6210245e6c37cfb6",
+            "bytes": 2270091
+          },
+          "graph_valid": {
+            "sha256": "1b94341ca9db8c176ca5ef89201fa0fcecef78a33d994ae6f6ba1a5e6bfdb96c",
+            "bytes": 273528
+          },
+          "graph_test": {
+            "sha256": "2b5076ea8135ef38fd4c7d9f51cb64e0d6f022590ba28df52eeed1bd72953110",
+            "bytes": 739684
+          }
+        },
+        "training_config": {
+          "batch_size": 2,
+          "lr": 0.001,
+          "weight_decay": 1e-06,
+          "clip_norm": 5.0,
+          "patience": 10,
+          "eval_samples": 4,
+          "seed": 7,
+          "max_seq": 100
+        },
+        "objective_weights": {
+          "bin_weight": 1.0,
+          "gaussian_kl_weight": 0.001,
+          "terminal_alignment_weight": 0.001,
+          "posterior_reconstruction_weight": 1.0,
+          "prior_reconstruction_weight": 1.0
+        },
+        "commit": "8392691340ca6f04bda74a7e2bd3a19090bc478d",
+        "resume": "outputs/framework_c3u63O/variational/last.pth",
+        "device": "cpu",
+        "torch": "2.7.1+cu128",
+        "tpp_enabled": false,
+        "train_cascades": 27,
+        "valid_cascades": 6,
+        "status": "COMPLETE",
+        "task_training": true,
+        "real_target_supervision_performed": true,
+        "completed_epochs": 2,
+        "best_epoch": 1,
+        "best_validation_pop": 1.6540008584658306,
+        "test": {
+          "pop": 0.3161147013306618,
+          "bins": 0.9875848174095154,
+          "total_mae": 3.2976919174194337,
+          "cascades": 5,
+          "prediction_objective": 1.3036995187401772,
+          "posterior_used": false,
+          "samples": 4
+        },
+        "selection_metric": "validation prior-only log2 total MSLE",
+        "test_used_for_selection": false,
+        "sample_dataset_effectiveness_claim": false
+      }
+    }
+  }
+}

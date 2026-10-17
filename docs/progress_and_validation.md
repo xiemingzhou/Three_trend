@@ -144,3 +144,13 @@ tools/validate_deterministic.py已准备同权重参考、手算Softplus、K/B�
 通过范围：同权重源头对照、手算Softplus、K/B形状及非负有限/无效输入、真实图单样本/不等长批次、预测无需未来标签/拒绝目标/legacy标签改变不影响、粉丝输入传至bins、新头不改变上游表示、诊断梯度与参数更新、磁盘配置及state_dict重加载。报告outputs/deterministic_validation_10ewgopj/report.json，同目录model.pth按脚本生成，未直接访问服务器文件。Dataset创建Tensor性能警告仍有，不影响PASS。未回传单独退出码，不编造。
 
 当前①—⑦及⑩工程检查已完成；task_training=false、total_or_cumulative_implemented=false。⑪⑫⑬及生成路线仍未实现。未做未来标签监督训练、完整验证/测试评估或预测效果结论。无需因本次文档更新重跑已通过验证。
+
+## 2026-10-17 所选路线完整框架样例闭环已完成（用户回传）
+
+本条更新前述历史阶段的待完成状态。后续⑨/⑪/⑫/⑬的组件及小样例验收记录分别见variational_runbook.md、prediction_summary_runbook.md、future_labels_runbook.md和training_runbook.md；本次为完整逐epoch训练入口的服务器回传，不重跑此前复现。
+
+源码8392691340ca6f04bda74a7e2bd3a19090bc478d，torch 2.7.1+cu128，CPU，结果outputs/framework_c3u63O。deterministic及variational均在原27/6/5划分上先训练1轮、从last.pth恢复到累计2轮、按验证pop选择best并最终测试，返回COMPLETE；每路线两轮各14次更新，验证6条，测试5条。两路线使用相同数据指纹及To=10800/Tp=86400/K=6任务；评估posterior_used=false，test_used_for_selection=false。
+
+确定性选epoch=0：验证pop=1.296606，测试pop=0.410297、bins=0.894105、total_mae=2.997238。变分选epoch=1：验证pop=1.654001，测试pop=0.316115、bins=0.987585、total_mae=3.297692。best轮次与各自两轮验证最小值相符。各轮训练目标、数据和恢复信息、本次最终报告保存为training_framework_validation_20261017.json，已自动核查步数/划分/同源配置/有限数值/加权目标算术。未独立访问服务器checkpoint和逐条预测文件，不编造额外磁盘审计或退出码。
+
+按用户定义，①—⑦、⑨—⑬的所选路线在原38条样例上的大框架闭环已跑通。下一阶段集中讨论实现、数据协议和bug，不自动增加⑧或开始新Twitter全量图训练。2轮及5条测试不能支持模型效果结论。已记录变分KL增长及末批裁剪前范数116.151680为待审查现象，未认定为bug；图缓存加载Tensor性能警告仍有，本次无运行异常。
