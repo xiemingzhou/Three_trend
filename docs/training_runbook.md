@@ -50,6 +50,54 @@ python -u tools/validate_training.py \
 
 ## 完整样例训练
 
+### 当前下一步：把样例上的完整框架跑通
+
+目前已到⑬真实标签小样例监督更新通过：两条路线各训练2条级联，做过3步更新及1步恢复对照。接下来不重跑这些检查，使用现有完整27/6/5划分，核查真正的逐epoch训练入口。
+
+本轮终点是：①—⑦编码和融合 → ⑨/⑩预测 → ⑪输出汇总 → ⑫真实标签 → ⑬反向更新 → 验证集选best → 选定模型的测试输出，整段连续运行成功。每条路线先训练1轮且跳过测试，再从last.pth恢复至累计2轮，最后评估所选best一次。这样同时检查完整CLI的epoch边界恢复；此前小样例恢复对照已检查优化器/RNG数值一致性，本次不重复该对照。
+
+在服务器已有xmz_concat环境中执行以下整段Bash。子shell中的set -e使任意一次失败就停止后续步骤；各次运行创建新目录，不覆盖已有结果。两条路线依次运行，每个子进程限制CPU线程数为1。
+
+```bash
+cd /mnt/share/personal_space/xiemingzhou/projects/Three_trend
+git status --short
+git pull --ff-only
+conda activate /home/xiemingzhou/.conda/envs/xmz_concat
+git rev-parse HEAD
+
+(
+  set -e
+  export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+  mkdir -p outputs
+  run_root=$(mktemp -d outputs/framework_XXXXXX)
+  printf '本次结果目录：%s\n' "$run_root"
+  common_args=(
+    --target-cache data/mmcas_Twitter/future_to10800_tp86400_k6_v1.pkl
+    --graph-data mmcas_Twitter
+    --follower-cache data/mmcas_Twitter/follower_to10800_l6_v1.pkl
+    --global-cache /mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/global_10800.pkl
+    --batch-size 2 --eval-samples 4 --device cpu
+  )
+  for route in deterministic variational; do
+    python -u tools/train_trends.py --route "$route" "${common_args[@]}" \
+      --epochs 1 --skip-test --output "$run_root/$route"
+    python -u tools/train_trends.py --route "$route" "${common_args[@]}" \
+      --epochs 2 --resume "$run_root/$route/last.pth"
+  done
+  printf '四次训练命令执行完成，请核查结果：%s\n' "$run_root"
+  for route in deterministic variational; do
+    printf '\n%s 最终报告与逐轮日志：\n' "$route"
+    cat "$run_root/$route/report.json"
+    printf '\n'
+    cat "$run_root/$route/history.jsonl"
+  done
+)
+```
+
+回传上述最终报告和逐轮日志；若报错，先回传完整异常及打印的结果目录，不必重新开始整段。报告应显示两路线均COMPLETE、completed_epochs=2、train_cascades=27、valid_cascades=6，test非空且cascades=5；history应各有epoch=0和1两行，每轮optimizer_steps=14（B=2，末批B=1）。best_epoch应对应两轮中最低验证pop，测试不参与选模。还要检查best.pth、last.pth、test_predictions.json存在，预测分箱/总量/累计字段符合既定接口。数值指标是否改善不作为这次工程通过条件。
+
+这段尚待服务器运行，文档命令不等于通过证据。两路线结果核实后，暂停增加模块和扩展数据，先讨论方法假设、损失权重、数据协议、源码适配，以及运行中暴露的bug。届时可称“原38条样例上的所选路线完整框架已跑通”，不能称新Twitter全量训练已完成或模型效果已验证。⑧CasFT未选择，不属于本次闭环终点。
+
 验收通过后可分别训练原27条训练样例。建议先⑩再⑨；初次调试可加--skip-test，仅看训练/验证，配置确定后再做最终测试。以下使用Bash变量减少路径重复，不需要复制或重建数据。
 
 ```bash

@@ -10,6 +10,8 @@
 
 当前阶段：①—⑦、⑨—⑬在原MMCas样例上已通过对应的小样例工程检查；新Twitter全量粉丝分箱及组件检查也已通过。⑬真实监督更新仅训练2条样例，验证6条；完整27条训练、逐epoch选模流程及新Twitter全量图训练尚未运行。⑫数据接入检查覆盖全部38条。此前⑨⑩的K=6/Tp=86400仅作验收；当前用户已确认其用于⑫任务划分。
 
+下一步的“大框架跑通”终点：两路线在原27/6/5划分上完成逐轮训练、epoch边界恢复、验证选best及最终测试输出，再集中审查实现与bug；不以新Twitter全量训练或⑧CasFT为前置。服务器整段命令见[完整框架样例闭环](docs/training_runbook.md#当前下一步把样例上的完整框架跑通)，尚待执行回传。
+
 ⑩入口：`from model.future import build_deterministic_model`，调用`build_deterministic_model(future_bins=K)`；K必填，当前任务K=6。保留非负`bins[B,K]`，⑪追加总量和累计输出。服务器命令见[⑩验收说明](docs/deterministic_runbook.md)。
 
 粉丝本轮数据定义、来源与分步服务器命令见[⑤⑥⑦运行说明](docs/follower_runbook.md)。先处理当前新Twitter粉丝数据，再用原38条样例的同源数据验三路图接入，不能混拼两批级联。`build_upper_encoder(include_follower=True)`构建三路，默认False保留两路消融；时间支路均固定ConCat。
