@@ -105,7 +105,7 @@ def main():
     parser.add_argument('--cache', type=Path, required=True)
     parser.add_argument('--observation', type=float, default=10800)
     parser.add_argument('--prediction', type=float, default=86400)
-    parser.add_argument('--future-bins', type=int, default=6)
+    parser.add_argument('--future-bins', type=int, default=7)
     parser.add_argument('--global-cache', type=Path)
     parser.add_argument('--graph-data')
     parser.add_argument('--follower-cache', type=Path)

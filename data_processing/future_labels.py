@@ -18,7 +18,7 @@ from .follower_bins import precise_id
 SCHEMA_VERSION = 'future_event_bins_v1'
 
 
-def make_config(observation_seconds=10800, prediction_seconds=86400, future_bins=6):
+def make_config(observation_seconds=10800, prediction_seconds=86400, future_bins=7):
     if (isinstance(observation_seconds, bool) or isinstance(prediction_seconds, bool)
             or not isinstance(observation_seconds, numbers.Real)
             or not isinstance(prediction_seconds, numbers.Real)
@@ -118,7 +118,7 @@ def summarize(records, bins):
             'zero_future_cascades': sum(r['future_increment'] == 0 for r in rows)}
 
 
-def prepare_records(cascades, source, observation_seconds=10800, prediction_seconds=86400, future_bins=6):
+def prepare_records(cascades, source, observation_seconds=10800, prediction_seconds=86400, future_bins=7):
     if not isinstance(cascades, dict) or not cascades:
         raise ValueError('Need a nonempty cascade dictionary')
     config = make_config(observation_seconds, prediction_seconds, future_bins)

@@ -22,16 +22,18 @@ def payload(times, **kwargs):
 class FutureLabelTests(unittest.TestCase):
     def test_confirmed_time_grid(self):
         config = make_config()
-        self.assertEqual(config['boundaries_seconds'], [10800, 23400, 36000, 48600, 61200, 73800, 86400])
-        self.assertEqual(config['tau_edges'], [i / 6 for i in range(1, 7)])
+        self.assertEqual(config['future_bins'], 7)
+        self.assertEqual(config['boundaries_seconds'], [10800, 21600, 32400, 43200, 54000, 64800, 75600, 86400])
+        self.assertEqual(config['tau_edges'], [i / 7 for i in range(1, 8)])
 
     def test_every_boundary_and_adjacent_times(self):
-        times = [0, 10799, 10800, 10800.001, 23400, 23400.001, 36000, 36000.001,
-                 48600, 48600.001, 61200, 61200.001, 73800, 73800.001, 86400, 86400.001]
+        times = [0, 10799, 10800, 10800.001, 21600, 21600.001, 32400, 32400.001,
+                 43200, 43200.001, 54000, 54000.001, 64800, 64800.001,
+                 75600, 75600.001, 86400, 86400.001]
         row = payload(times)['records']['c']
-        self.assertEqual(row['future_bin_counts'], [2] * 6)
-        self.assertEqual(row['future_increment'], 12)
-        self.assertEqual(row['future_cumulative'], [2, 4, 6, 8, 10, 12])
+        self.assertEqual(row['future_bin_counts'], [2] * 7)
+        self.assertEqual(row['future_increment'], 14)
+        self.assertEqual(row['future_cumulative'], [2, 4, 6, 8, 10, 12, 14])
         self.assertEqual(row['observed_reposts'], 3)
         self.assertEqual(row['reposts_after_prediction'], 1)
 
@@ -39,13 +41,28 @@ class FutureLabelTests(unittest.TestCase):
         for times in ([], [0, 100, 10800, 90000]):
             result = payload(times)
             row = FutureLabelIndex(result)['c']
-            self.assertEqual(row['future_bin_counts'], [0] * 6)
-            self.assertEqual(row['future_cumulative'], [0] * 6)
+            self.assertEqual(row['future_bin_counts'], [0] * 7)
+            self.assertEqual(row['future_cumulative'], [0] * 7)
             self.assertEqual(result['summary']['zero_future_cascades'], 1)
 
     def test_unordered_events_and_repeated_user(self):
-        row = payload([86400, 23400, 10801, 23400, 30000])['records']['c']
-        self.assertEqual(row['future_bin_counts'], [3, 1, 0, 0, 0, 1])
+        row = payload([86400, 21600, 10801, 21600, 30000])['records']['c']
+        self.assertEqual(row['future_bin_counts'], [3, 1, 0, 0, 0, 0, 1])
+
+    def test_explicit_historical_grid_preserves_total_but_cannot_match_new_task(self):
+        times = [10800, 10801, 21600, 21601, 23400, 32400, 86400, 86401]
+        current = payload(times)
+        historical = payload(times, future_bins=6)
+        self.assertEqual(current['records']['c']['future_bin_counts'], [2, 3, 0, 0, 0, 0, 1])
+        self.assertEqual(historical['records']['c']['future_bin_counts'], [4, 1, 0, 0, 0, 1])
+        for key, expected in (('future_increment', 6), ('observed_reposts', 1),
+                              ('reposts_after_prediction', 1)):
+            self.assertEqual(current['records']['c'][key], expected)
+            self.assertEqual(historical['records']['c'][key], expected)
+        self.assertNotEqual(current['config_sha256'], historical['config_sha256'])
+        FutureLabelIndex(historical, expected_config=make_config(future_bins=6))
+        with self.assertRaisesRegex(ValueError, 'time configuration'):
+            FutureLabelIndex(historical, expected_config=make_config())
 
     def test_independent_hand_counted_example(self):
         row = aggregate_cascade('c', events([12, 15, 17, 19, 20, 21, 22, 23, 30]), make_config(10, 30, 4))
@@ -56,7 +73,7 @@ class FutureLabelTests(unittest.TestCase):
     def test_full_records_beyond_graph_truncation(self):
         row = payload([1] * 120 + [20000] * 125)['records']['c']
         self.assertEqual(row['observed_reposts'], 120)
-        self.assertEqual(row['future_bin_counts'], [125, 0, 0, 0, 0, 0])
+        self.assertEqual(row['future_bin_counts'], [125, 0, 0, 0, 0, 0, 0])
 
     def test_future_attributes_and_user_ids_do_not_affect_counts(self):
         original = events([10801, 40000])

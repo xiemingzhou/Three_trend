@@ -1,14 +1,16 @@
 # ⑫真实未来分箱标签
 
-用户确认当前任务：To=10800秒（3小时），Tp=86400秒（根帖发布后24小时），K=6等宽未来箱。边界归前箱，区间为(left,right]；t=To仍属观测，t=Tp计末箱。与粉丝L=6、30分钟观测箱是两套网格；未来每箱12600秒（3.5小时）。
+2026-10-22确认当前任务：To=10800秒（3小时），Tp=86400秒（根帖发布后24小时），K=7等宽未来箱。边界归前箱，区间为(left,right]；t=To仍属观测，t=Tp计末箱。与粉丝L=6、30分钟观测箱是两套网格；未来每箱10800秒（3小时）。七箱依次为(3,6]、(6,9]、(9,12]、(12,15]、(15,18]、(18,21]、(21,24]小时。
 
-服务器验收已通过：用户回传源码145322b1db113fb629832c206c830f8183a61e1c，prepare及validate的全部38条旧总量一致；train/valid/test分别27/6/5条全部图/粉丝/标签对齐，未来转发分别465/92/45。报告outputs/future_labels_validation_e65w7pwf/report.json，graph integration=True，模型前向和任务训练均未执行。此次文档更新无需重跑。
+本次仅完成分阶段迁移的第1步：标签构造和prepare/validate默认K改为7，核查原始事件计数、配置隔离和缓存命令。模型、未来ODE、读出、损失和训练入口尚未切换到讨论后的新方案；不要把此提交理解成新版VNOIP已完成。图缓存、粉丝缓存及既有数据划分均未修改。
 
-完整边界（秒）：[10800,23400,36000,48600,61200,73800,86400]。⑨的future_edges直接取标签config['tau_edges']=[1/6,2/6,3/6,4/6,5/6,1]，模型K/To/Tp也从同一config构造，避免标签/模型时间不一致。后续调整时间任务时生成新版本，不复用旧标签。
+完整边界（秒）：[10800,21600,32400,43200,54000,64800,75600,86400]。config['tau_edges']仍存未来区间的归一化右边界[1/7,2/7,3/7,4/7,5/7,6/7,1]；本提交没有修改模型如何使用时间坐标。默认API和CLI使用K=7，显式传K=6仍可核查历史缓存；要求K=7时会拒绝混入K=6缓存。两者数据schema相同，无需改schema_version，完整配置及config_sha256已区分网格。
+
+历史K=6服务器证据：用户回传源码145322b1db113fb629832c206c830f8183a61e1c，prepare及validate的全部38条旧总量一致；train/valid/test分别27/6/5条图/粉丝/标签对齐，未来转发分别465/92/45。报告outputs/future_labels_validation_e65w7pwf/report.json，graph integration=True。该结果不代表新的K=7已通过服务器图接入检查。
 
 ## 内容和来源
 
-纯数据实现data_processing/future_labels.py；计数窗口与MMCas-AAAI/gen_emb.py中get_max_photo_and_global_graph_and_label一致，分箱/累计定义来自指南3.1节。原图缓存只存总量，因此新建独立pickle sidecar，不重建图特征、不改既有缓存或模型。
+纯数据实现data_processing/future_labels.py；计数窗口与MMCas-AAAI/gen_emb.py中get_max_photo_and_global_graph_and_label一致，K=7及三小时宽度来自2026-10-22讨论确认，取代旧指南的K=6任务设置。原图缓存只存总量，因此使用独立pickle sidecar，不重建图特征、不改既有缓存或模型。
 
 输入仍是Twitter三元组(cascades,user_types,user_info)。完整pickle必须进入RAM；新Twitter约883MiB文件需要明显更多内存，与之前读取粉丝原文件相同。标签只使用级联事件，加载后释放未用用户表，不查询未来参与者属性。原38条文件很小，优先用它验收与旧图对齐。
 
@@ -24,7 +26,7 @@ schema_version=future_event_bins_v1；records按原始级联ID字符串索引：
 | observed_reposts | 完整t<=To转发数量，排除根帖 |
 | reposts_after_prediction | t>Tp的记录数量 |
 
-source存原始文件路径、SHA256、bytes；config存To/Tp/K、完整边界、tau边界和各项计数规则，config_sha256防止混用不同任务配置。路径可以随机器变化，来源对齐依据SHA256和bytes。future_cumulative是监督目标，⑨内部需要K+1点时可在前面加0；不代表⑪最终预测累计接口已实现。
+source存原始文件路径、SHA256、bytes；config存To/Tp/K、完整边界、tau边界和各项计数规则，config_sha256防止混用不同任务配置。路径可以随机器变化，来源对齐依据SHA256和bytes。future_cumulative仍是从To起算的真实累计新增数，标签字段保持原义。后续恢复全程累计轨迹时，以observed_reposts为基数构造To及各未来边界的完整数量目标；这属于下一步模型接线，不能把当前标签前插0直接称为新版累计轨迹。最终popularity标签future_increment仍是To之后至Tp的新增总量。
 
 ## 与图/粉丝数据接入
 
@@ -44,28 +46,36 @@ git rev-parse HEAD
 
 python -u tools/prepare_future_labels.py \
   --raw /mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/datasets.pkl \
-  --output data/mmcas_Twitter/future_to10800_tp86400_k6_v1.pkl \
-  --observation 10800 --prediction 86400 --future-bins 6 \
+  --output data/mmcas_Twitter/future_to10800_tp86400_k7_v1.pkl \
+  --observation 10800 --prediction 86400 --future-bins 7 \
   --global-cache /mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/global_10800.pkl
 
 python -u tools/validate_future_labels.py \
   --raw /mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/datasets.pkl \
-  --cache data/mmcas_Twitter/future_to10800_tp86400_k6_v1.pkl \
-  --observation 10800 --prediction 86400 --future-bins 6 \
+  --cache data/mmcas_Twitter/future_to10800_tp86400_k7_v1.pkl \
+  --observation 10800 --prediction 86400 --future-bins 7 \
   --global-cache /mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/global_10800.pkl \
   --graph-data mmcas_Twitter \
   --follower-cache data/mmcas_Twitter/follower_to10800_l6_v1.pkl
 ```
 
-prepare拒绝覆盖已有输出。重跑验收直接使用已有同配置文件调用validate；需要重建时另取v2文件名，两个命令中的路径同步调整，不删除或覆盖旧结果。
+prepare拒绝覆盖已有输出。新建k7文件，保留历史k6文件；不能直接改名或合并旧箱来代替重新统计原始事件。重跑验收直接使用已有同配置文件调用validate；需要重建时另取v2文件名，两个命令中的路径同步调整，不删除或覆盖旧结果。本阶段只运行标签prepare/validate，不据此启动尚未迁移完成的新模型训练。
 
 prepare先核对global映射与所有旧总量，再写文件；失败不会保存该sidecar。validate使用独立逐区间判断（非生产bisect逻辑）重数全部38条，并核对train/valid/test三个划分的每条图/粉丝/标签连接和批次形状。预期旧划分27/6/5，但以实际映射核查结果为准，不只检查两条神经样例。此脚本仅数据接入，不运行编码器、后验或任务训练。
 
-如只验纯标签，省略graph-data/follower-cache；仍可保留global-cache核对旧总量。新Twitter独立标签可用同命令将raw改为data/twitter/datasets.pkl、output改为data/twitter/future_to10800_tp86400_k6_v1.pkl，并省略旧global-cache；这不会生成全量多模态图缓存，不能宣称全量训练可立即开始。暂不必运行这一大文件操作。
+如只验纯标签，省略graph-data/follower-cache；仍可保留global-cache核对旧总量。新Twitter独立标签可用同命令将raw改为data/twitter/datasets.pkl、output改为data/twitter/future_to10800_tp86400_k7_v1.pkl，并省略旧global-cache；这不会生成全量多模态图缓存，不能宣称全量训练可立即开始。暂不必运行这一大文件操作。
 
 输出outputs/future_labels_validation_*/report.json。回传prepare摘要、validate完整结果及commit。数据pkl和outputs均被Git忽略，不上传数据。
 
 ## 本地证据
+
+2026-10-22，第1步K=7检查：`python -B -m unittest discover -s tests -v`全部32项通过（未来标签18项、粉丝10项、训练配置4项）。未来标签测试覆盖全部新边界及其后相邻时间、根帖、空箱、重复用户/事件、完整记录、ID及来源检查；另以同一组手算事件验证K=6/7总量相等但箱分布不同，旧配置不能作为新任务加载。
+
+本地原38条真实记录按字面边界独立逐箱重数通过；观测转发250、未来转发602、24小时之后197条记录保持不变。七箱总计为[201,129,54,40,59,65,54]，逐级联未来总量与显式K=6构造全部相等。原文件SHA256仍为0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7；K=7配置SHA256为a13b45c0f0b2fc7aaed3e3dbfe1e39ba4d824b2e2897a9e8ff2daebe24513837。
+
+prepare/validate未传future-bins时实际使用K=7，临时写盘及重载通过；重复prepare拒绝覆盖且文件SHA不变；用K=6要求验证K=7缓存会拒绝。修改的4份Python源码AST解析通过。未执行PyTorch、真实图接入、模型前向、训练或服务器检查，未上传数据文件。
+
+### 历史K=6本地证据（保留，不代表新版验收）
 
 27项纯数据测试通过，其中17项为本轮标签测试（边界前后、根帖、空箱、重复用户/重复事件、完整记录、ID精度、来源/配置/总量错误）。本地原38条真实数据已生成并独立逐箱重数通过：观测转发250、未来转发602，各未来箱总计[237,113,53,62,70,67]，24小时之后197条记录，无零未来级联。原文件SHA256=0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7，352724字节。配置SHA256=5cbd62e74292439bafae94888d2880aed2faeb78682d6987598412e97a901f94。CLI重复prepare已验证拒绝覆盖，文件SHA不变；静态来源检查通过58个Python文件。
 
