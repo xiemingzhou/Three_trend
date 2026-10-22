@@ -1,5 +1,37 @@
 # ⑨VNOIP未来轨迹适配与验收
 
+## 2026-10-22分阶段修订：第3/7步后验训练与先验标量预测
+
+新增`model/variational_popularity.py`，接通上一提交的累计趋势核心。当前可直接构造`VariationalPopularityHead`或`build_variational_popularity_model`检查新版模型；现有训练工厂及损失仍未切换，第4步才更新训练评价。这不是新的长期路线开关；旧分箱路径在第5步清理。GNN、ConCat、粉丝、融合及原ODE动力学保持不变。
+
+### 新模型接口与来源
+
+- `Predictor`复用原VNOIP的三层线性结构、第一层ReLU及末端Softplus，仅输入宽度改为`condition_hidden + K + 1`。`seq_feature`复用原三层结构。默认c为64维、K=7时，趋势为8维，先经8→16→16→8，再与c拼成72维，预测器72→144→72→1。输出原计数尺度`popularity[B]`，不取整、不逆对数，也不返回旧bins/total/cumulative_increment。
+- `head.predict(condition, observed_curve, observed_valid, noise=None)`仅执行先验，train/eval模式都不调用后验；每次只解一条先验轨迹。显式噪声为[B,H]，不保留多采样轴或num_samples参数。eval关闭dropout，但不指定噪声时仍正常采样。
+- `head.variational_terms(..., target_bins, observed_reposts=..., prior_noise=None, posterior_noise=None)`用于训练：从原始观测数量与未来箱计数构造累计目标，核对To数量与观测曲线一致；后验未来点直接使用该目标的未来部分，与观测曲线按实际长度拼接，To不重复。两条轨迹使用同一ODE；顶部`popularity`明确读取**后验**趋势并与同一个c拼接。还返回未加权的四个辅助项，权重与主损失组合留待第4步。
+- 包装模型在训练时将observed_reposts作为单独已观测计数参数传给head；预测入口没有未来目标参数，编码入口拒绝全部未来标签字段。legacy backbone需要的cascade_label_data仅注入None占位，不接收真实标签。
+
+来源对应原`spatiotemporal_neural.py`：Predictor类、103—110行seq_feature、233行训练后验读出、265行测试先验读出。本项目以融合c替代原观测首末状态，属于明确的输入适配。分布/曲线编码复用现有实现；本阶段暂通过继承旧head复用构造器、_context和_normal，生成、训练、预测方法全部覆写，不调用旧分箱读出。第5步清理旧路径时一并整理这项依赖，不另加编码器或动力学网络。
+
+### 已有回传与本次检查范围
+
+第2步收到用户服务器终端回传：`test_cumulative_ode.py`8项全部通过、无skip，耗时4.057秒；可解ODE及adjoint梯度、原正速率动力学、累计目标均通过。PyG distributed弃用提示不影响结果。该证据属于累计核心，不代替本次新读出检查。
+
+本次本地全套测试共48项，37项通过、11项因缺神经运行依赖跳过。其中新增的纯AST检查确认Predictor线性层/激活及seq_feature构造与仓库原VNOIP快照一致，super调用的语法差异除外。未声称执行过本次神经前向或反向。
+
+新增服务器检查放在`tests/test_variational_popularity.py`，共8项：原预测器同权重数值对照与72维输入、预测仅先验且只求解一次、后验曲线拼接及累计目标、改变未来目标不改变先验但改变后验、标量主损失经后验到ODE/诊断编码器的梯度且不进入先验分布头或标签、padding/B=1/严格state_dict重载、错误标签与噪声拒绝，以及来源AST核对。目标响应使用明确的曲线摘要夹具隔离数据依赖；梯度包装使用小型诊断编码器，不冒充真实GNN集成或真实任务训练。
+
+```bash
+cd /mnt/share/personal_space/xiemingzhou/projects/Three_trend
+git pull --ff-only
+conda activate /home/xiemingzhou/.conda/envs/xmz_concat
+git rev-parse HEAD
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+python -B -m unittest discover -s tests -p 'test_variational_popularity.py' -v
+```
+
+预期8项全部通过、无skip。回传完整终端结果；本命令不创建辅助脚本或额外结果文件。训练入口尚未切换，暂不运行旧train_trends命令来验收新版标量模型。
+
 ## 2026-10-22分阶段修订：第2/7步累计趋势核心
 
 本节为当前迁移状态；下方旧K=6、未来新增量和分箱输出说明是历史实现记录，不能作为新方案的验收结论。
