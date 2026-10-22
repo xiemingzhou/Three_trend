@@ -46,6 +46,29 @@ def config_digest(config):
                                      allow_nan=False).encode('utf-8')).hexdigest()
 
 
+def cumulative_time_grid(future_edges, observation_fraction):
+    """Source VNOIP solve times in t/Tp: zero, To/Tp, future right edges.
+
+    Sidecars retain tau=(t-To)/(Tp-To) edges; convert them explicitly here.
+    The initial zero is integration-only, not a trend readout/target point.
+    """
+    if (isinstance(observation_fraction, bool)
+            or not isinstance(observation_fraction, numbers.Real)
+            or not math.isfinite(observation_fraction) or not 0 < observation_fraction < 1):
+        raise ValueError('Require finite To/Tp in (0,1)')
+    edges = list(future_edges)
+    if (not edges or any(isinstance(v, bool) or not isinstance(v, numbers.Real)
+                         or not math.isfinite(v) or not 0 < v <= 1 for v in edges)
+            or edges[-1] != 1 or any(a >= b for a, b in zip(edges, edges[1:]))):
+        raise ValueError('Future tau edges must increase strictly from >0 to 1')
+    fraction = float(observation_fraction)
+    times = [0., fraction] + [fraction + (1 - fraction) * float(v) for v in edges]
+    times[-1] = 1.
+    if any(a >= b for a, b in zip(times, times[1:])):
+        raise ValueError('Cumulative time grid collapses at float64 precision')
+    return times
+
+
 def file_source(path):
     path = Path(path)
     digest = hashlib.sha256()

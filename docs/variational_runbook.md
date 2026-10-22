@@ -1,5 +1,40 @@
 # ⑨VNOIP未来轨迹适配与验收
 
+## 2026-10-22分阶段修订：第2/7步累计趋势核心
+
+本节为当前迁移状态；下方旧K=6、未来新增量和分箱输出说明是历史实现记录，不能作为新方案的验收结论。
+
+第1步已将标签默认网格改为K=7。本次新增`model/cumulative_ode.py`，供后续标量读出使用；现有`model/variational.py`、模型工厂、训练入口及损失均未切换。临时并存是为了按提交分阶段验证，第4步完成入口切换、第5步清理旧路径；不新增用户可选的双后端配置。GNN、ConCat、粉丝TCN和融合算法不变。
+
+### 此提交的计算接口
+
+- `data_processing.future_labels.cumulative_time_grid(future_edges, observation_fraction)`：把已有sidecar的未来tau右边界转换成原VNOIP的`t/Tp`求解时间，返回`[0, To/Tp, ...future times..., 1]`。K=7、To=3小时、Tp=24小时时，对应0、3、6、9、12、15、18、21、24小时。末点是1，只出现一次。
+- `integrate_cumulative_trend(ode_func, initial_latent, ...)`：接收已经采样的初态[B,H]，以累计数量状态0从根帖时间0积分。调用已有`FutureODEFunc`作为共享动力学，不新增网络或改变速率公式。返回`log_cumulative[B,8]`和`latent_trajectory[B,8,H]`，只保留To至Tp的8点；不返回根帖初始点，不逆变换、差分或汇总成预测分箱。
+- `cumulative_log_targets(observed_reposts, future_bin_counts, reference=...)`：从真实观测计数[B]和未来箱计数[B,7]构造`log2(1+全程累计数量)[B,8]`。To点保留观测基数，后续为观测基数加未来前缀和。使用原始计数，避免从观测log曲线逆变换恢复整数；标签detach后转换至reference的dtype/device。
+
+例如观测10次、未来七箱[2,0,3,1,0,2,1]，重构计数目标为[10,12,12,15,16,16,18,19]，再取log2(1+count)。这是训练目标准备，不是被删除的预测求和/累计读出。
+
+时间构造来源：原`VNOIP-main/VNOIP-main/model/utils/utils.py::get_t0_t1`；数量初态及轨迹截取来源：原`model/spatiotemporal_neural.py`约202—231行。本项目保留已确定的转发数量口径：根帖不计转发。原网络及此前尾部稳定计算、导数形状修复未修改。后验编码与主任务读出会在后续提交接线，本次没有声称已恢复整套VNOIP。
+
+### 检查状态与服务器命令
+
+本地`python -B -m unittest discover -s tests -v`：共40项，36项通过、4项因缺torch/torchdiffeq等运行依赖跳过。新增4项纯数据检查覆盖字面网格、K=1、不等宽网格、非法边界和时间精度塌缩。仅提取原`get_t0_t1`函数，在内存中执行其原始时间算术，K=1/6/7与新网格在1e-15内一致；这里只把tensor包装替换为列表，不冒充ODE或PyTorch执行。3份相关Python源码AST解析通过。
+
+待服务器执行的4项神经检查已经放在`tests/test_cumulative_ode.py`：原始累计目标及标签detach、非法计数拒绝、B=1/2可解线性ODE及adjoint解析梯度、已有正速率动力学的半正态常速率对照。它们只验证累计核心，不读取真实图、不训练任务、不更新优化器。
+
+```bash
+cd /mnt/share/personal_space/xiemingzhou/projects/Three_trend
+git pull --ff-only
+conda activate /home/xiemingzhou/.conda/envs/xmz_concat
+git rev-parse HEAD
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+python -B -m unittest discover -s tests -p 'test_cumulative_ode.py' -v
+```
+
+服务器预期为8项全部通过、无skip；若显示skip，则神经检查尚未执行，不算完成验收。本命令不另生成辅助脚本或结果文件。回传完整终端输出即可；在收到实际执行结果前，只记录“神经检查待执行”。本次不运行下方旧版`validate_variational.py`来替代新累计核心检查。
+
+## 历史实现与验收（下文保留原记录）
+
 后续⑪接口更新：先验预测及内部先验/后验path新增total/cumulative_increment，同次采样还返回sample_total/sample_cumulative_increment；原分箱和ODE计算不变，state_dict结构不变。以下“⑪未实施”是⑨阶段历史范围，当前验收见prediction_summary_runbook.md。⑫真实标签已验收，真实任务训练仍未开始。
 
 本轮实现⑨模块及与①—⑦的接入，保留⑩作为并列基线。没有构造⑫真实未来标签、没有实现⑬任务训练、没有新增⑪总量接口。variational_terms仅暴露⑨必要的分项损失，用合成标签检查后验机制和梯度，不表示真实预测任务已训练。train.py仍是历史MMCas基线。
