@@ -89,6 +89,71 @@ class PopularityHeadTests(unittest.TestCase):
         self.assertEqual((head.pred.linear1.in_features, head.pred.linear1.out_features), (72, 144))
         self.assertEqual((head.pred.linear2.out_features, head.pred.linear3.out_features), (72, 1))
 
+    def test_condition_enters_both_distributions_without_projection(self):
+        import torch
+        from model.variational_popularity import VariationalPopularityHead
+        for width in (4, 6):
+            with self.subTest(condition_hidden=width):
+                head = self.head(condition_hidden=width)
+                condition = torch.cat((self.condition, self.condition[:, :width-4]), -1)
+                encodings, contexts = [], []
+                hooks = [head.curve_encoder.register_forward_hook(
+                    lambda module, args, out: encodings.append(out.detach().clone()))]
+                hooks.extend(network.register_forward_pre_hook(
+                    lambda module, args: contexts.append(args[0].detach().clone()))
+                    for network in (head.prior_distribution, head.post_distribution))
+                try:
+                    head.variational_terms(condition, self.curve, self.valid, self.bins,
+                                           observed_reposts=self.observed,
+                                           prior_noise=self.noise, posterior_noise=self.noise)
+                finally:
+                    for hook in hooks:
+                        hook.remove()
+                self.assertEqual(len(contexts), 2)
+                for context, encoding in zip(contexts, encodings):
+                    torch.testing.assert_close(context, torch.cat((encoding, condition), -1), atol=0, rtol=0)
+                self.assertIsInstance(head.condition_project, torch.nn.Identity)
+                self.assertFalse(any(key.startswith('condition_project.') for key in head.state_dict()))
+                self.assertEqual(head.prior_distribution.linears[0].in_features, 4+width)
+                self.assertEqual(head.post_distribution.linears[0].in_features, 4+width)
+        default = VariationalPopularityHead(7, [i/7 for i in range(1, 8)], 1/8)
+        for network in (default.prior_distribution, default.post_distribution):
+            self.assertEqual([(layer.in_features, layer.out_features) for layer in network.linears],
+                             [(128, 128)] * 3)
+        self.assertEqual(sum(p.numel() for p in default.condition_project.parameters()), 0)
+
+    def test_source_order_samples_q_then_p_before_solving_q_then_p(self):
+        import torch
+        head = self.head()
+        events, draws, solved = [], [], []
+        original_sample, original_solve = head._sample, head._solve
+        def tracked_sample(distribution, noise=None):
+            events.append('sample')
+            z = original_sample(distribution, noise)
+            draws.append((distribution, z))
+            return z
+        def tracked_solve(z):
+            events.append('solve')
+            solved.append(z)
+            return original_solve(z)
+        head._sample, head._solve = tracked_sample, tracked_solve
+        initial_rng = torch.get_rng_state()
+        result = head.variational_terms(self.condition, self.curve, self.valid, self.bins,
+                                        observed_reposts=self.observed)
+        self.assertEqual(events, ['sample', 'sample', 'solve', 'solve'])
+        self.assertIs(draws[0][0].loc, result['posterior_mu'])
+        self.assertIs(draws[1][0].loc, result['prior_mu'])
+        self.assertIs(solved[0], draws[0][1])
+        self.assertIs(solved[1], draws[1][1])
+        # Run the original two Normal.rsample calls from the same RNG state.
+        # eval mode disables attention dropout, so no earlier draw intervenes.
+        with torch.random.fork_rng(devices=[]):
+            torch.set_rng_state(initial_rng)
+            expected_q = draws[0][0].rsample()
+            expected_p = draws[1][0].rsample()
+        torch.testing.assert_close(draws[0][1], expected_q, atol=0, rtol=0)
+        torch.testing.assert_close(draws[1][1], expected_p, atol=0, rtol=0)
+
     def test_predict_is_prior_only_in_both_modes_and_samples_once(self):
         import torch
         head = self.head()

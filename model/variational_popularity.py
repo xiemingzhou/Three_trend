@@ -14,6 +14,7 @@ from torch.distributions import kl_divergence
 from data_processing.future_labels import cumulative_time_grid
 from .cumulative_ode import cumulative_log_targets, integrate_cumulative_trend
 from .variational import VariationalFutureHead
+from .vnoip_source.mlp import MLP
 
 
 class Predictor(nn.Module):
@@ -43,6 +44,14 @@ class VariationalPopularityHead(VariationalFutureHead):
                  rtol=1e-3, atol=1e-4):
         super().__init__(future_bins, future_edges, observation_fraction,
                          condition_hidden, latent_hidden, heads, rtol, atol)
+        # _context concatenates the curve encoding with c directly. Identity
+        # reuses that method without retaining a learned projection of c.
+        self.condition_project = nn.Identity()
+        if condition_hidden != latent_hidden:
+            for name in ('prior_distribution', 'post_distribution'):
+                setattr(self, name, MLP(
+                    dim_in=latent_hidden + condition_hidden, dim_hidden=2 * latent_hidden,
+                    dim_out=2 * latent_hidden, num_hidden=2, activation=nn.ReLU()))
         num_units = future_bins + 1
         self.seq_feature = nn.Sequential(
             nn.Linear(num_units, num_units*2),
@@ -53,15 +62,16 @@ class VariationalPopularityHead(VariationalFutureHead):
         )
         self.pred = Predictor(dim=condition_hidden + num_units)
 
-    def _solve(self, distribution, noise=None):
+    def _sample(self, distribution, noise=None):
         if noise is None:
-            z = distribution.rsample()
-        else:
-            if (not torch.is_tensor(noise) or noise.shape != distribution.loc.shape
-                    or noise.dtype != distribution.loc.dtype or noise.device != distribution.loc.device
-                    or not torch.isfinite(noise).all()):
-                raise ValueError('Single-sample noise must match Normal parameters [B,H]')
-            z = distribution.loc + distribution.scale * noise
+            return distribution.rsample()
+        if (not torch.is_tensor(noise) or noise.shape != distribution.loc.shape
+                or noise.dtype != distribution.loc.dtype or noise.device != distribution.loc.device
+                or not torch.isfinite(noise).all()):
+            raise ValueError('Single-sample noise must match Normal parameters [B,H]')
+        return distribution.loc + distribution.scale * noise
+
+    def _solve(self, z):
         return integrate_cumulative_trend(
             self.intensity_ode_func, z, future_edges=self.future_edges.tolist(),
             observation_fraction=self.observation_fraction, rtol=self.rtol, atol=self.atol)
@@ -78,7 +88,7 @@ class VariationalPopularityHead(VariationalFutureHead):
 
     def forward(self, condition, observed_curve, observed_valid, *, noise=None):
         prior, _ = self._context(condition, observed_curve, observed_valid)
-        path = self._solve(prior, noise)
+        path = self._solve(self._sample(prior, noise))
         return {**path, 'popularity': self.readout(condition, path['log_cumulative']),
                 'prior_mu': prior.loc, 'prior_scale': prior.scale, 'prediction_source': 'prior'}
 
@@ -105,9 +115,12 @@ class VariationalPopularityHead(VariationalFutureHead):
             combined[row, length:length + self.future_bins] = future_curve[row]
             valid[row, :length + self.future_bins] = True
         posterior = self._normal(self.post_distribution(torch.cat((
-            self.curve_encoder(combined, valid), self.condition_project(condition)), -1)))
-        prior_path = self._solve(prior, prior_noise)
-        posterior_path = self._solve(posterior, posterior_noise)
+            self.curve_encoder(combined, valid), condition), -1)))
+        # Source VNOIP: draw q, draw p, solve q, then solve p.
+        posterior_z = self._sample(posterior, posterior_noise)
+        prior_z = self._sample(prior, prior_noise)
+        posterior_path = self._solve(posterior_z)
+        prior_path = self._solve(prior_z)
         p_end, q_end = prior_path['latent_trajectory'][:, -1], posterior_path['latent_trajectory'][:, -1]
         alignment = (F.kl_div(F.log_softmax(q_end + 1e-8, -1), F.softmax(p_end + 1e-8, -1), reduction='sum')
                      + F.kl_div(F.log_softmax(p_end + 1e-8, -1), F.softmax(q_end + 1e-8, -1), reduction='sum')) / (2 * len(curve))

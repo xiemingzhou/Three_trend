@@ -1,5 +1,38 @@
 # ⑨VNOIP未来轨迹适配与验收
 
+## 2026-10-22专项修订：取消c再投影并对齐采样求解顺序
+
+这是原计划第3步之后单独提交的来源对齐修订；第4步的训练工厂、损失、评价与检查点版本切换尚未开始。
+
+### 依据、修改与边界
+
+- 学生上手指南`../多模态级联与三类趋势建模_学生上手指南.md`第6.3节、329—333行定义了拼接或门控产生c，没有明确要求对已经融合的c再做一次线性投影。本次依用户确认，取消新版`VariationalPopularityHead`中的这层可学习投影；融合内部的各分支投影不在此次修改范围。
+- 先验输入为`[观测曲线编码,c]`，后验输入为`[观测+真实未来曲线编码,c]`。为复用当前父类的_context方法，condition_project临时保留为无参数的Identity，不再变换c，state_dict中没有condition_project权重。旧head原实现没有修改，临时继承关系仍在原计划第5步整理。
+- 默认曲线编码H=64、c为64维，两个分布MLP仍是原来源结构的128→128→128→128，激活不变；减少一层Linear(64,64)，即4,160个可学习参数。现有配置允许c宽度C与H不同，这时仅将分布MLP输入宽度设为H+C，隐藏/输出仍为2H，直接拼接c，不补另一层投影。最终popularity预测器仍读取原c与趋势特征。
+- 原源码快照`tools/reference_vnoip.py`199—211行明确先后验rsample，再先验rsample，然后后验ODE、先验ODE。新版将采样与求解拆开，按**q采样→p采样→q求解→p求解**执行。预测入口仍为单次先验采样、单次求解。原来p先于q会改变同一随机种子下噪声分配给哪个分布；本次对齐调用顺序，不宣称两个不同结构模型的输出会完全相同。
+- 此次仅修改新版head、对应测试和本笔记，不修改GNN、ConCat、粉丝、融合、累计ODE核心、标签、损失或训练入口。
+
+### 检查与回传状态
+
+收到第3步提交`87f654f1fda763d3aca45b2d7ebcd6fe1b1ffddf`的用户服务器回传：`test_variational_popularity.py`原8项全部通过、无skip，耗时4.303秒。该结果属于专项修订之前；不当作此次修改后的执行结果。
+
+本次本地全套测试共50项：37项通过、13项因缺torch等运行依赖跳过。来源Predictor/seq_feature的AST对照仍通过。新增两个神经测试：
+
+1. 记录真实先验、后验MLP输入，分别核对编码部分和原样c；覆盖C=H和C≠H，检查无再投影参数、默认分布MLP宽度。
+2. 记录真实采样和求解的先后关系，并从相同随机数状态独立执行原顺序的两次Normal.rsample，核对q、p各自收到的初态。
+
+本次神经前向、反向及新增检查仍待服务器执行。已有7项神经回归检查保留，不将来源AST检查替代数值和梯度执行。
+
+```bash
+cd /mnt/share/personal_space/xiemingzhou/projects/Three_trend
+git pull --ff-only
+git rev-parse HEAD
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+python -B -m unittest discover -s tests -p 'test_variational_popularity.py' -v
+```
+
+在既有xmz_concat环境运行，预期10项全部通过、无skip。回传完整终端输出即可，不新增辅助脚本或结果JSON。新版head不再包含旧投影参数，专项修订前的新版head state_dict不能直接strict加载；此前本来就未承诺恢复旧任务检查点。训练入口在第4步切换前仍使用旧实现。
+
 ## 2026-10-22分阶段修订：第3/7步后验训练与先验标量预测
 
 新增`model/variational_popularity.py`，接通上一提交的累计趋势核心。当前可直接构造`VariationalPopularityHead`或`build_variational_popularity_model`检查新版模型；现有训练工厂及损失仍未切换，第4步才更新训练评价。这不是新的长期路线开关；旧分箱路径在第5步清理。GNN、ConCat、粉丝、融合及原ODE动力学保持不变。
