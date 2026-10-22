@@ -8,13 +8,13 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from model.future import build_deterministic_model
-from model.variational import build_variational_model
+from model.variational_popularity import build_variational_popularity_model
 from model.objectives import target_bins_for, task_objective, prediction_terms
 from model.utils.follower_data import FollowerCascadeData
 from model.utils.future_data import FutureTargetData, future_collate_fn
 from model.utils.observed_curve import collate_observed_curves
-from .config import model_config
+from .config import CHECKPOINT_SCHEMA, model_config
+from .metrics import mmcas_metrics
 
 
 def seed_all(seed):
@@ -24,8 +24,7 @@ def seed_all(seed):
 
 
 def build_model(route, task, device):
-    factory = build_deterministic_model if route == 'deterministic' else build_variational_model
-    return factory(**model_config(route, task)).to(device)
+    return build_variational_popularity_model(**model_config(route, task)).to(device)
 
 
 def dataset(args, task, split):
@@ -44,21 +43,21 @@ def loader(ds, batch_size, shuffle=False, generator=None):
 
 
 def prepare_inputs(batch, route, device):
+    if route != 'variational':
+        raise ValueError('Only the variational popularity route is supported')
     features = {'cascade_local_data', 'cascade_global_data', 'cascade_time_data',
                 'cascade_user_data', 'cascade_text_data', 'cascade_image_data'}
     inputs = {k: v.to(device=device, dtype=torch.float32) if k in features
               else v.to(device) if torch.is_tensor(v) else copy.deepcopy(v)
               for k, v in batch['model_inputs'].items()}
-    forbidden = {'cascade_label_data', 'target_bins', 'targets', 'future_bin_counts', 'future_increment', 'future_cumulative'}
+    forbidden = {'cascade_label_data', 'target_bins', 'targets', 'future_bin_counts',
+                 'future_increment', 'future_cumulative', 'seq', 'cum_seq', 'label'}
     if forbidden.intersection(inputs):
         raise ValueError('Future labels are not observed model inputs')
     inputs.update(t0=torch.tensor([0.], device=device), t1=torch.tensor([1.], device=device),
                   **{k: batch[k].to(device) for k in ('fans_x', 'fans_valid', 'fans_observed')})
-    if route == 'variational':
-        curve, valid = collate_observed_curves(batch['follower_rows'], batch['target_config']['observation_seconds'], device=device)
-        inputs.update(observed_curve=curve, observed_valid=valid)
-    elif route != 'deterministic':
-        raise ValueError('Unknown route')
+    curve, valid = collate_observed_curves(batch['follower_rows'], batch['target_config']['observation_seconds'], device=device)
+    inputs.update(observed_curve=curve, observed_valid=valid)
     return inputs
 
 
@@ -77,16 +76,15 @@ def initialize_on_training(model, route, ds, device):
 
 def train_forward(model, route, batch, device, weights, prior_noise=None, posterior_noise=None):
     inputs = prepare_inputs(batch, route, device)
-    if route == 'deterministic':
-        generated = model(**inputs)
-    else:
-        # Validate raw labels before the posterior sees them; convert only at
-        # this boundary, since ⑫ intentionally stores exact integer targets.
-        reference = torch.empty(len(batch['raw_cascade_ids']), batch['target_config']['future_bins'],
-                                device=device, dtype=torch.float32)
-        targets = target_bins_for(batch['targets'], reference)
-        generated = model.variational_terms(**inputs, target_bins=targets,
-                                            prior_noise=prior_noise, posterior_noise=posterior_noise)
+    # Preserve integer counts while preparing cumulative targets. The full
+    # observed count comes from the sidecar, not the truncated graph mask.
+    reference = torch.empty(len(batch['raw_cascade_ids']), batch['target_config']['future_bins'],
+                            device=device, dtype=torch.int64)
+    targets = target_bins_for(batch['targets'], reference)
+    observed = torch.tensor([len(row['observed_positions_seconds']) - 1 for row in batch['follower_rows']],
+                            device=device, dtype=targets.dtype)
+    generated = model.variational_terms(**inputs, target_bins=targets, observed_reposts=observed,
+                                        prior_noise=prior_noise, posterior_noise=posterior_noise)
     return generated, task_objective(route, generated, batch['targets'], weights)
 
 
@@ -102,51 +100,51 @@ def train_step(model, route, batch, optimizer, device, weights, clip_norm=5.):
     return {name: float(value.detach()) for name, value in losses.items()}, float(norm)
 
 
-def fixed_prior_noise(raw_ids, samples, hidden, seed, device):
-    """ID-seeded CPU draws: stable noise across epochs/batch partitions."""
+def fixed_prior_noise(raw_ids, hidden, seed, device, dtype=torch.float32):
+    """One ID-seeded CPU draw per cascade, independent of batch partitions."""
     draws = []
     for cid in raw_ids:
         digest = hashlib.sha256(f'{seed}:{cid}'.encode('utf-8')).digest()
         generator = torch.Generator().manual_seed(int.from_bytes(digest[:8], 'big') % (2 ** 63))
-        draws.append(torch.randn(samples, hidden, generator=generator))
-    return torch.stack(draws, dim=1).to(device)
+        draws.append(torch.randn(hidden, generator=generator, dtype=dtype))
+    return torch.stack(draws).to(device)
 
 
-def evaluate(model, route, batches, device, samples, seed, weights):
+def evaluate(model, route, batches, device, seed):
     """Prior-only prediction; targets are read only by metrics AFTER predict."""
     mode = model.training
     model.eval()
-    totals = {'pop': 0., 'bins': 0., 'total_mae': 0.}
+    totals = {'pop': 0., 'popularity_mae': 0., 'legacy_get_smape': 0.}
     count, predictions = 0, []
     try:
         with torch.no_grad():
             for batch in batches:
                 inputs = prepare_inputs(batch, route, device)
-                kwargs = {}
-                if route == 'variational':
-                    kwargs = {'num_samples': samples,
-                              'noise': fixed_prior_noise(batch['raw_cascade_ids'], samples, model.head.latent_hidden, seed, device)}
-                out = model.predict(**inputs, **kwargs)
+                noise = fixed_prior_noise(batch['raw_cascade_ids'], model.head.latent_hidden, seed, device,
+                                          dtype=next(model.parameters()).dtype)
+                out = model.predict(**inputs, noise=noise)
+                if out.get('prediction_source') != 'prior':
+                    raise ValueError('Evaluation must use the prior path')
                 terms = prediction_terms(out, batch['targets'])
                 b = len(batch['raw_cascade_ids'])
-                for key in ('pop', 'bins'):
-                    totals[key] += float(terms[key]) * b
-                true_total = batch['targets']['future_increment'].to(out['total'])
-                totals['total_mae'] += float((out['total'] - true_total).abs().sum())
+                totals['pop'] += float(terms['pop']) * b
+                true_total = batch['targets']['future_increment'].detach().to(out['popularity'])
+                totals['popularity_mae'] += float((out['popularity'] - true_total).abs().sum())
+                # train.py also reports get_smape, which differs from Metric.smape.
+                true_log = torch.log2(true_total + 2)
+                totals['legacy_get_smape'] += float((torch.abs(torch.log2(out['popularity'] + 2) - true_log) / true_log).sum())
                 count += b
                 for j, cid in enumerate(batch['raw_cascade_ids']):
-                    predictions.append({'raw_cascade_id': cid, 'bins': out['bins'][j].cpu().tolist(),
-                                        'total': float(out['total'][j]),
-                                        'cumulative_increment': out['cumulative_increment'][j].cpu().tolist(),
-                                        'target_bins': batch['targets']['future_bin_counts'][j].tolist(),
-                                        'target_total': int(batch['targets']['future_increment'][j])})
+                    predictions.append({'raw_cascade_id': cid, 'popularity': float(out['popularity'][j]),
+                                        'target_popularity': int(batch['targets']['future_increment'][j])})
     finally:
         model.train(mode)
     if count == 0:
         raise ValueError('Cannot evaluate an empty split')
     metrics = {key: value / count for key, value in totals.items()}
-    metrics.update(cascades=count, prediction_objective=metrics['pop'] + weights.bin_weight * metrics['bins'],
-                   posterior_used=False, samples=samples if route == 'variational' else None)
+    metrics.update(cascades=count, posterior_used=False, samples=1,
+                   mmcas=mmcas_metrics([p['popularity'] for p in predictions],
+                                       [p['target_popularity'] for p in predictions]))
     return metrics, predictions
 
 
@@ -173,8 +171,15 @@ def restore_rng(state, generator, device):
 
 def checkpoint_payload(model, optimizer, route, task, source, weights, generator, **metadata):
     device = next(model.parameters()).device
-    return {'checkpoint_schema': 'trend_training_v1', 'route': route,
+    return {'checkpoint_schema': CHECKPOINT_SCHEMA, 'route': route,
             'model_config': model_config(route, task), 'task_config': task, 'source': source,
             'objective_weights': weights.to_dict(), 'state_dict': model.state_dict(),
             'optimizer_state_dict': optimizer.state_dict(), 'device': str(device),
             'rng_state': capture_rng(generator, device), **metadata}
+
+
+def load_training_checkpoint(path, device):
+    saved = torch.load(path, map_location=device, weights_only=True)
+    if saved.get('checkpoint_schema') != CHECKPOINT_SCHEMA:
+        raise ValueError('Incompatible checkpoint schema: require scalar-popularity training v2')
+    return saved

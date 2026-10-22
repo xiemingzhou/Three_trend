@@ -1,0 +1,238 @@
+"""Scalar training contract: independent loss arithmetic and staged engine checks.
+
+Small diagnostic encoder only; real GNN/cache integration belongs to step 6.
+"""
+import copy
+import importlib.util
+import math
+from pathlib import Path
+import random
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+HAS_NEURAL_RUNTIME = all(importlib.util.find_spec(name) is not None
+                         for name in ('torch', 'torchdiffeq', 'torch_geometric'))
+
+
+@unittest.skipUnless(HAS_NEURAL_RUNTIME, 'requires torch, torchdiffeq and existing model import dependencies')
+class PopularityTrainingTests(unittest.TestCase):
+    def labels(self, bins):
+        return {'future_bin_counts': bins, 'future_increment': bins.sum(-1),
+                'future_cumulative': bins.cumsum(-1)}
+
+    def fixture(self):
+        import torch
+        from data_processing.future_labels import make_config
+        from model.variational_popularity import VariationalPopularityModel
+        class Encoder(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.fusion = torch.nn.Module()
+                self.fusion.graph = torch.nn.Linear(4, 4)
+
+            def forward(self, features, cascade_label_data, **unused):
+                assert cascade_label_data is None
+                return {'condition': self.fusion.graph(features)}
+
+        torch.manual_seed(234)
+        task = make_config()
+        model = VariationalPopularityModel(Encoder(), 7, task['tau_edges'], 1/8,
+                                           latent_hidden=4, rtol=1e-6, atol=1e-7)
+        batch = {'model_inputs': {'features': torch.tensor([[.2, -.1, .4, .3], [.5, .2, -.3, .1]]),
+                                  'mask': torch.ones(2, 1, dtype=torch.bool)},
+                 'fans_x': torch.zeros(2, 6, 3), 'fans_valid': torch.ones(2, 6, dtype=torch.bool),
+                 'fans_observed': torch.zeros(2, dtype=torch.bool), 'raw_cascade_ids': ['a', 'b'],
+                 'follower_rows': [{'observed_positions_seconds': [(0, 0.), (1, 30.), (2, 40.)]},
+                                   {'observed_positions_seconds': [(0, 0.)]}],
+                 'target_config': task,
+                 'targets': self.labels(torch.tensor([[2, 0, 3, 1, 0, 2, 1], [0, 1, 0, 0, 0, 0, 0]]))}
+        return model, batch
+
+    def test_hand_posterior_loss_coefficients_and_gradients(self):
+        import torch
+        from model.objectives import task_objective
+        from training.config import ObjectiveWeights
+        prediction = torch.tensor([0., 3.], dtype=torch.float64, requires_grad=True)
+        bins = torch.tensor([[3., 0.], [0., 8.]], dtype=torch.float64, requires_grad=True)
+        names = ('gaussian_kl', 'terminal_alignment', 'posterior_reconstruction', 'prior_reconstruction')
+        auxiliary = {name: prediction.new_tensor(value, requires_grad=True)
+                     for name, value in zip(names, (2., 3., 4., 5.))}
+        generated = {'popularity': prediction, 'prediction_source': 'posterior', 'loss_terms': auxiliary,
+                     'prior_path': object()}  # The scalar objective must never inspect this path.
+        actual = task_objective('variational', generated, self.labels(bins))
+        expected_pop = (4 + (2-math.log2(9))**2) / 2
+        self.assertAlmostEqual(actual['pop'].item(), expected_pop, places=13)
+        self.assertAlmostEqual(actual['objective'].item(), expected_pop + .4*(2+3) + .5*(4+5), places=13)
+        self.assertEqual(set(actual), {'objective', 'pop', *names})
+        actual['objective'].backward()
+        expected_gradient = [-2/math.log(2), (2-math.log2(9))/(4*math.log(2))]
+        torch.testing.assert_close(prediction.grad, prediction.new_tensor(expected_gradient), atol=1e-13, rtol=1e-13)
+        self.assertIsNone(bins.grad)
+        for name in names:
+            self.assertEqual(auxiliary[name].grad.item(), .4 if name in names[:2] else .5)
+        unweighted = task_objective('variational', generated, self.labels(bins), ObjectiveWeights(0., 0.))
+        torch.testing.assert_close(unweighted['objective'], actual['pop'], atol=0, rtol=0)
+
+    def test_rejects_broadcast_invalid_targets_and_prior_main_supervision(self):
+        import torch
+        from model.objectives import prediction_terms, task_objective
+        target = self.labels(torch.tensor([[0, 1], [2, 0]]))
+        for prediction in (torch.zeros(2, 1), torch.zeros(1), torch.tensor([-1., 2.]),
+                           torch.tensor([float('nan'), 2.]), torch.tensor([0, 2])):
+            with self.assertRaises(ValueError):
+                prediction_terms({'popularity': prediction}, target)
+        for bad in ({**target, 'future_increment': target['future_increment'][:, None]},
+                    {**target, 'future_cumulative': torch.zeros(2, 2)},
+                    self.labels(torch.full((2, 2), .5))):
+            with self.assertRaises(ValueError):
+                prediction_terms({'popularity': torch.zeros(2)}, bad)
+        with self.assertRaisesRegex(ValueError, 'posterior'):
+            task_objective('variational', {'popularity': torch.zeros(2), 'prediction_source': 'prior'}, target)
+
+    def test_engine_uses_new_factory_and_full_raw_observed_counts(self):
+        import torch
+        from training.config import ObjectiveWeights, model_config
+        from training.engine import build_model, prepare_inputs, train_forward
+        model, batch = self.fixture()
+        with patch('training.engine.build_variational_popularity_model', return_value=model) as factory:
+            self.assertIs(build_model('variational', batch['target_config'], torch.device('cpu')), model)
+            factory.assert_called_once_with(**model_config('variational', batch['target_config']))
+        actual_model = build_model('variational', batch['target_config'], torch.device('cpu'))
+        self.assertIsInstance(actual_model, type(model))
+        self.assertEqual(actual_model.head.future_bins, 7)
+        self.assertEqual(actual_model.head.pred.linear1.in_features, 72)
+        self.assertTrue(hasattr(actual_model.encoder.fusion, 'follower'))
+        inputs = prepare_inputs(batch, 'variational', torch.device('cpu'))
+        self.assertFalse(set(batch['targets']).intersection(inputs))
+        self.assertNotIn('cascade_label_data', inputs)
+        model.eval()
+        with patch.object(model, 'variational_terms', wraps=model.variational_terms) as call:
+            generated, losses = train_forward(model, 'variational', batch, torch.device('cpu'),
+                                               ObjectiveWeights(), torch.zeros(2, 4), torch.zeros(2, 4))
+        self.assertEqual(call.call_args.kwargs['observed_reposts'].tolist(), [2, 0])
+        self.assertEqual(call.call_args.kwargs['target_bins'].dtype, torch.int64)
+        self.assertEqual(generated['prediction_source'], 'posterior')
+        target = generated['target_log_cumulative'].detach().tolist()
+        for key, path in (('posterior_reconstruction', 'posterior_path'), ('prior_reconstruction', 'prior_path')):
+            actual = generated[path]['log_cumulative'].detach().tolist()
+            hand_mean = sum((a-t)**2 for row, targets in zip(actual, target) for a, t in zip(row, targets)) / 16
+            self.assertAlmostEqual(losses[key].item(), hand_mean, places=5)
+        losses['objective'].backward()
+        for network in (model.head.prior_distribution, model.head.post_distribution,
+                        model.head.intensity_ode_func, model.head.pred, model.encoder):
+            gradients = [p.grad for p in network.parameters() if p.grad is not None]
+            self.assertTrue(gradients and all(torch.isfinite(g).all() for g in gradients))
+            self.assertGreater(sum(g.abs().sum().item() for g in gradients), 0)
+        changed = copy.deepcopy(batch)
+        changed['model_inputs']['cascade_label_data'] = batch['targets']['future_increment']
+        with self.assertRaises(ValueError):
+            prepare_inputs(changed, 'variational', torch.device('cpu'))
+
+    def test_single_noise_is_stable_by_id_and_batch_partition(self):
+        import torch
+        from training.engine import fixed_prior_noise
+        device = torch.device('cpu')
+        state = torch.get_rng_state()
+        together = fixed_prior_noise(['a', 'b'], 4, 11, device)
+        separate = torch.cat([fixed_prior_noise([cid], 4, 11, device) for cid in ('a', 'b')])
+        self.assertEqual(together.shape, (2, 4))
+        torch.testing.assert_close(together, separate, atol=0, rtol=0)
+        torch.testing.assert_close(torch.get_rng_state(), state, atol=0, rtol=0)
+        self.assertFalse(torch.equal(together[0], together[1]))
+
+    def test_evaluation_is_prior_only_repeatable_and_labels_follow_prediction(self):
+        import torch
+        from training.engine import evaluate
+        model, batch = self.fixture()
+        model.train()
+        def reject_posterior(*unused):
+            raise AssertionError('Evaluation invoked posterior')
+        hook = model.head.post_distribution.register_forward_hook(reject_posterior)
+        try:
+            with patch.object(model, 'predict', wraps=model.predict) as call:
+                metrics, predictions = evaluate(model, 'variational', [batch], torch.device('cpu'), 11)
+            self.assertTrue(model.training)
+            self.assertEqual(call.call_count, 1)
+            self.assertEqual(call.call_args.kwargs['noise'].shape, (2, 4))
+            self.assertNotIn('num_samples', call.call_args.kwargs)
+            repeat, repeated = evaluate(model, 'variational', [batch], torch.device('cpu'), 11)
+            self.assertEqual(metrics, repeat)
+            self.assertEqual(predictions, repeated)
+            changed = copy.deepcopy(batch)
+            changed['targets'] = self.labels(torch.zeros(2, 7, dtype=torch.int64))
+            changed_metrics, changed_predictions = evaluate(model, 'variational', [changed], torch.device('cpu'), 11)
+            self.assertEqual([p['popularity'] for p in predictions], [p['popularity'] for p in changed_predictions])
+            self.assertNotEqual(metrics['pop'], changed_metrics['pop'])
+            self.assertEqual(metrics['samples'], 1)
+            self.assertFalse(metrics['posterior_used'])
+            self.assertNotIn('bins', metrics)
+            self.assertEqual(set(predictions[0]), {'raw_cascade_id', 'popularity', 'target_popularity'})
+        finally:
+            hook.remove()
+
+    def test_mmcas_metrics_match_actual_source_and_mark_undefined_values(self):
+        import numpy as np
+        from model.utils import utils
+        from training.metrics import mmcas_metrics
+        prediction, target = [0., 3., 8.], [3., 0., 15.]
+        actual = mmcas_metrics(prediction, target)
+        for name in ('msle', 'male', 'pcc', 'mape', 'smape', 'r2'):
+            source = getattr(utils, name)(np.array(prediction)[:, None], np.array(target)[:, None])
+            self.assertEqual(actual[name], float(np.asarray(source).reshape(-1)[0]))
+        single = mmcas_metrics([0.], [0.])
+        self.assertIsNone(single['pcc'])
+        self.assertIsNone(single['r2'])
+        self.assertEqual(single['msle'], 0.)
+
+    def test_optimizer_rng_disk_resume_and_old_checkpoint_rejection(self):
+        import numpy as np
+        import torch
+        from training.config import CHECKPOINT_SCHEMA, ObjectiveWeights
+        from training.engine import (checkpoint_payload, load_training_checkpoint, restore_rng,
+                                     seed_all, train_step)
+        model, batch = self.fixture()
+        seed_all(17)
+        model.train()
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        weights = ObjectiveWeights()
+        device = torch.device('cpu')
+        generator = torch.Generator().manual_seed(17)
+        train_step(model, 'variational', batch, optimizer, device, weights)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'last.pth'
+            torch.save(checkpoint_payload(model, optimizer, 'variational', batch['target_config'], {}, weights,
+                                           generator, checkpoint_kind='diagnostic'), path)
+            def draw():
+                return (random.random(), np.random.rand(), torch.rand(1).item(),
+                        torch.randperm(5, generator=generator).tolist())
+            expected_draw = draw()
+            expected_losses, _ = train_step(model, 'variational', batch, optimizer, device, weights)
+            saved = load_training_checkpoint(path, device)
+            self.assertEqual(saved['checkpoint_schema'], CHECKPOINT_SCHEMA)
+            clone, _ = self.fixture()
+            clone.load_state_dict(saved['state_dict'], strict=True)
+            clone.train()
+            cloned_optimizer = torch.optim.AdamW(clone.parameters(), lr=1e-3)
+            cloned_optimizer.load_state_dict(saved['optimizer_state_dict'])
+            restore_rng(saved['rng_state'], generator, device)
+            self.assertEqual(draw(), expected_draw)
+            actual_losses, _ = train_step(clone, 'variational', batch, cloned_optimizer, device, weights)
+            for name in expected_losses:
+                self.assertAlmostEqual(actual_losses[name], expected_losses[name], places=5)
+            for name, expected in model.state_dict().items():
+                torch.testing.assert_close(clone.state_dict()[name], expected, atol=2e-6, rtol=2e-6)
+            actual_optimizer = cloned_optimizer.state_dict()
+            expected_optimizer = optimizer.state_dict()
+            self.assertEqual(actual_optimizer['param_groups'], expected_optimizer['param_groups'])
+            for key, state in expected_optimizer['state'].items():
+                for name, value in state.items():
+                    torch.testing.assert_close(actual_optimizer['state'][key][name], value, atol=2e-6, rtol=2e-6)
+            torch.save({**saved, 'checkpoint_schema': 'trend_training_v1'}, path)
+            with self.assertRaisesRegex(ValueError, 'Incompatible checkpoint'):
+                load_training_checkpoint(path, device)
+
+
+if __name__ == '__main__':
+    unittest.main()

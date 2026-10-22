@@ -4,13 +4,13 @@ import math
 import numbers
 
 
+CHECKPOINT_SCHEMA = 'trend_popularity_training_v2'
+
+
 @dataclass(frozen=True)
 class ObjectiveWeights:
-    bin_weight: float = 1.0
-    gaussian_kl_weight: float = 1e-3
-    terminal_alignment_weight: float = 1e-3
-    posterior_reconstruction_weight: float = 1.0
-    prior_reconstruction_weight: float = 1.0
+    kl_beta: float = 0.4
+    mse_beta: float = 0.5
 
     def __post_init__(self):
         for key, value in asdict(self).items():
@@ -23,10 +23,8 @@ class ObjectiveWeights:
 
 
 def model_config(route, task):
-    config = {'future_bins': task['future_bins'], 'include_follower': True}
-    if route == 'variational':
-        config.update(future_edges=task['tau_edges'], observation_seconds=task['observation_seconds'],
-                      prediction_seconds=task['prediction_seconds'])
-    elif route != 'deterministic':
-        raise ValueError('route must be deterministic or variational')
-    return config
+    if route != 'variational':
+        raise ValueError('Only the variational popularity route is supported')
+    return {'future_bins': task['future_bins'], 'include_follower': True,
+            'future_edges': list(task['tau_edges']), 'observation_seconds': task['observation_seconds'],
+            'prediction_seconds': task['prediction_seconds']}

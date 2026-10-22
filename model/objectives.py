@@ -1,7 +1,4 @@
-"""⑬ log2-count supervision plus source-derived VNOIP variational terms.
-
-No ConCat likelihood, new total head, target broadcast or evaluation posterior.
-"""
+"""Posterior scalar MSLE plus the source VNOIP reconstruction/KL combination."""
 import torch
 from torch.nn import functional as F
 from training.config import ObjectiveWeights
@@ -12,6 +9,7 @@ def target_bins_for(targets, reference):
     bins = targets['future_bin_counts']
     total, cumulative = targets['future_increment'], targets['future_cumulative']
     if (not torch.is_tensor(bins) or bins.shape != reference.shape or bins.ndim != 2
+            or any(size < 1 for size in bins.shape)
             or not torch.is_tensor(total) or total.shape != bins.shape[:1]
             or not torch.is_tensor(cumulative) or cumulative.shape != bins.shape
             or any(v.dtype == torch.bool or torch.is_complex(v) for v in (bins, total, cumulative))):
@@ -28,45 +26,37 @@ def target_bins_for(targets, reference):
 
 
 def prediction_terms(out, targets):
-    bins, total = out['bins'], out['total']
-    if (not torch.is_tensor(bins) or bins.ndim != 2 or any(s < 1 for s in bins.shape)
-            or not torch.is_floating_point(bins) or not torch.is_tensor(total)
-            or total.shape != bins.shape[:1] or total.device != bins.device or total.dtype != bins.dtype):
-        raise ValueError('Predictions must have bins[B,K] and total[B] with matching dtype/device')
-    if (not torch.isfinite(bins).all() or not torch.isfinite(total).all() or (bins < 0).any() or (total < 0).any()
-            or not torch.allclose(total, bins.sum(-1), atol=1e-5, rtol=1e-5)):
-        raise ValueError('Prediction total must equal finite nonnegative bin sum')
-    target_bins = target_bins_for(targets, bins)
-    # Same source formulas as multitrend_reference.losses. Both totals are [B],
-    # unlike the legacy get_msle helper's hard-coded [B,1] label expansion.
-    pop = F.mse_loss(torch.log2(1 + out['total']),
-                     torch.log2(1 + target_bins.sum(-1)))
-    bins = F.mse_loss(torch.log2(1 + out['bins']), torch.log2(1 + target_bins))
-    return {'pop': pop, 'bins': bins}
+    prediction = out['popularity']
+    if (not torch.is_tensor(prediction) or prediction.ndim != 1 or not len(prediction)
+            or not torch.is_floating_point(prediction) or not torch.isfinite(prediction).all()
+            or (prediction < 0).any()):
+        raise ValueError('Popularity prediction must be finite nonnegative floating [B]')
+    bins = targets['future_bin_counts']
+    if not torch.is_tensor(bins) or bins.ndim != 2 or bins.shape[0] != len(prediction):
+        raise ValueError('Target batch must match popularity [B]; no broadcasting')
+    target_bins_for(targets, bins)  # Check raw integer invariants before dtype conversion.
+    target = targets['future_increment'].detach().to(prediction)
+    # MMCas get_msle formula, with both operands [B] instead of expanding labels.
+    return {'pop': F.mse_loss(torch.log2(1 + prediction), torch.log2(1 + target))}
 
 
 def task_objective(route, generated, targets, weights=None):
     weights = ObjectiveWeights() if weights is None else weights
     if not isinstance(weights, ObjectiveWeights):
         raise TypeError('weights must be a validated ObjectiveWeights')
-    if route == 'deterministic':
-        terms = prediction_terms(generated, targets)
-    elif route == 'variational':
-        # Actual prediction-time path gets task supervision; no second encoder
-        # call or prior resampling outside the existing variational forward.
-        terms = prediction_terms(generated['prior_path'], targets)
-        for name in ('gaussian_kl', 'terminal_alignment', 'posterior_reconstruction', 'prior_reconstruction'):
-            value = generated['loss_terms'][name]
-            if (not torch.is_tensor(value) or value.ndim != 0 or not torch.isfinite(value)
-                    or value.device != terms['pop'].device or value.dtype != terms['pop'].dtype):
-                raise ValueError(f'{name} must be a finite scalar matching prediction dtype/device')
-            terms[name] = value
-    else:
+    if route != 'variational':
         raise ValueError('Unknown training route')
-    loss = terms['pop'] + weights.bin_weight * terms['bins']
-    if route == 'variational':
-        for name in ('gaussian_kl', 'terminal_alignment', 'posterior_reconstruction', 'prior_reconstruction'):
-            loss = loss + getattr(weights, name + '_weight') * terms[name]
+    if generated.get('prediction_source') != 'posterior':
+        raise ValueError('Training popularity must be read from the posterior trajectory')
+    terms = prediction_terms(generated, targets)
+    for name in ('gaussian_kl', 'terminal_alignment', 'posterior_reconstruction', 'prior_reconstruction'):
+        value = generated['loss_terms'][name]
+        if (not torch.is_tensor(value) or value.ndim != 0 or not torch.isfinite(value)
+                or value.device != terms['pop'].device or value.dtype != terms['pop'].dtype):
+            raise ValueError(f'{name} must be a finite scalar matching prediction dtype/device')
+        terms[name] = value
+    loss = (terms['pop'] + weights.mse_beta * (terms['posterior_reconstruction'] + terms['prior_reconstruction'])
+            + weights.kl_beta * (terms['gaussian_kl'] + terms['terminal_alignment']))
     if not torch.isfinite(loss):
         raise FloatingPointError('Nonfinite task objective')
     return {'objective': loss, **terms}

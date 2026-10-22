@@ -1,5 +1,57 @@
 # ⑬监督、变分损失与独立训练入口
 
+## 2026-10-22分阶段修订：第4/7步切换标量训练与评价
+
+本节说明当前新版入口；下方两路线、K=6、分箱损失、多采样与v1检查点内容均为历史记录，不能作为新版命令或验收结果。第5步仍将删除旧确定性头及旧分箱读出，第6步做真实图缓存整体集成；本次没有修改GNN、ConCat、粉丝TCN、融合或ODE动力学。
+
+### 当前实际训练链与损失
+
+`tools/train_trends.py → training.engine.build_model → build_variational_popularity_model → 三路编码得到c → 先验/后验曲线编码及分布 → q采样、p采样、q求解、p求解 → 后验趋势与c进入原来源预测器 → popularity[B] → task_objective → backward/AdamW`。
+
+正式训练入口只支持variational；不增加新旧后端切换。真实未来标签只经训练专用variational_terms参数进入后验及重构，预测的model_inputs中继续拒绝cascade_label_data等标签字段。观测基数取粉丝sidecar的完整观测事件数减根帖，不取图mask的截断长度；真实未来分箱保持int64进入累计目标构造，之后才转浮点log尺度。
+
+```text
+L = MSLE_log2(popularity_q, y_future)
+    + mse_beta × (reconstruction_q + reconstruction_p)
+    + kl_beta × (KL(q||p) + terminal_alignment)
+默认 mse_beta=0.5，kl_beta=0.4；主任务系数固定为1。
+```
+
+- `y_future`仍是(To,Tp]内新增转发数，读取已核验的future_increment标量；模型直接读出该popularity，不对预测分箱求和。
+- MSLE为`mean((log2(1+pred)-log2(1+y))²)`，两个操作数都是[B]，标签detach。对应MMCas原model/utils/utils.py::get_msle的公式，避免其[B,1]标签展开与新[B]输出发生广播。
+- 两条重构项各自对[B,K+1]所有元素取平均；K=7时都包含To至Tp的8个全程累计log数量点。两个mean相加再乘0.5，不再除以2。
+- 高斯KL保留按隐维求和/按B平均；终态softmax对称KL保留按2B归约。主损失使用后验popularity，不新增先验popularity主损失或分箱损失，双方重构、KL不设固定教师detach。
+- 两个配置项直接对应原VNOIP的mse_beta和kl_beta：来源tools/reference_vnoip.py中训练后验读出及两路重构、KL返回式（约233—237行）；原VNOIP README的Twitter示例也使用0.5/0.4。数值是本次已讨论确认的起点，不是调参最优结论。CLI为`--mse-beta`与`--kl-beta`，不再接受旧五个分项权重参数。
+- 训练日志保留pop、两个重构、两个KL的未加权值及objective。ConCat已有0.1能量正则的反向机制继续保留；它并非本节额外加到打印标量objective上的损失项。不启用未验收的TPP似然。
+
+### 单次先验评价、指标与恢复
+
+每条级联在评价时只取一个先验样本，噪声形状[B,H]，由seed与原始级联ID固定生成，不依赖未来标签、批次分组或全局RNG。取消--eval-samples，不做样本均值。预测完成之后才读取targets算指标。验证集选择best仍使用未四舍五入的先验pop MSLE；测试只在验证选模完成并严格加载best后运行一次，--skip-test沿用。
+
+评价报告的`mmcas`字段直接调用现有model/utils/utils.py的msle、male、pcc、mape、smape、r2，沿用其对数与四位小数规则，对整个split一起计算相关性/R²。单样本或常量导致未定义的相关性/R²用JSON null表示。另保留原始计数MAE与未取整pop MSLE；`legacy_get_smape`对应train.py调用get_smape的公式，它与Metric.smape不是同一指标。预测文件只写级联ID、popularity、target_popularity，不写预测bins、total或累计量。
+
+检查点schema改为`trend_popularity_training_v2`。恢复与最终加载best均先核对schema，再核对既有route/task/model/data/训练设置；v1分箱检查点明确拒绝，不自动迁移。新v2保存模型、AdamW、Python/NumPy/torch/loader随机状态；已有epoch边界恢复机制保留，设备和实验设置仍须一致。
+
+### 本次检查与服务器命令
+
+收到上次专项修订的用户回传：test_variational_popularity.py的10项全部通过、无skip，耗时4.277秒。覆盖c直接输入、来源采样顺序以及先验/后验读出；它不是本次训练入口修改后的运行结果。
+
+本地本次全套58项：38项通过、20项因缺torch等依赖跳过。新增tests/test_popularity_training.py的7项神经检查尚待服务器执行，覆盖：独立手算损失/解析梯度及系数、错误广播和先验主监督拒绝、新工厂与完整原始观测计数、按ID单次噪声、仅先验且改标签不改预测的评价、MMCas来源指标调用、模型/优化器/RNG磁盘恢复及旧schema拒绝。编码器使用小型诊断Linear，不能称真实GNN、ConCat、粉丝集成已通过。5项配置检查可在本地执行。
+
+```bash
+cd /mnt/share/personal_space/xiemingzhou/projects/Three_trend
+git pull --ff-only
+git rev-parse HEAD
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+python -B -m unittest discover -s tests -p 'test_popularity_training.py' -v
+```
+
+既有xmz_concat环境预期7项全部通过、无skip。也可用`python -B -m unittest discover -s tests -v`执行全套，预期58项全通过。本次回传完整终端结果，不另存辅助脚本或诊断JSON。新测试仅在临时目录写检查点并在结束后清理，不进行完整数据集训练。
+
+目前先验/后验模型及训练入口已连接；旧tools/validate_training.py及旧确定性/分箱验收命令仍按原计划第5—6步清理和替换，本次不要用它们验收新模型，也不沿用历史--eval-samples或分项weight命令。正式真实缓存训练命令与整体结果留待第6步，以免把本次机制检查当作大框架已重新跑通。
+
+## 历史实现与验收（下文保留原记录）
+
 本轮接入真实⑫标签训练，复用已验收①—⑦/⑨—⑫。新增model/objectives.py、training/config.py、training/engine.py、tools/train_trends.py和tools/validate_training.py；原train.py仍为历史MMCas基线，既有模型/ODE/编码器不改。新Twitter全量图缓存尚未生成；以下均使用同源原38条样例及原27/6/5划分，沿用原传导式图设置，仅用于工程闭环，不构成预测效果结论。
 
 2026-10-17小样例服务器验收已通过：用户回传731e4855f14b370b127d2f6c028009020e7da59d、torch 2.7.1+cu128、CPU，两路线各3步真实标签更新和1步续训对照PASS，6条验证只用先验，当时测试未评估。报告outputs/training_validation_z4d0ty8u/report.json；回传保存在training_small_validation_20261017.json。随后完整样例训练也已回传成功，见下节，无需重跑小样例验收。

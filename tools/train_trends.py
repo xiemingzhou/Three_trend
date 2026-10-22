@@ -14,7 +14,7 @@ import torch
 from data_processing.future_labels import FutureLabelIndex, file_source
 from training.config import ObjectiveWeights, model_config
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
-                              train_step, evaluate, checkpoint_payload, restore_rng)
+                              train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
 
 
 def save_checkpoint(path, payload):
@@ -25,7 +25,7 @@ def save_checkpoint(path, payload):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--route', choices=('deterministic', 'variational'), required=True)
+    parser.add_argument('--route', choices=('variational',), default='variational')
     parser.add_argument('--target-cache', type=Path, required=True)
     parser.add_argument('--graph-data', default='mmcas_Twitter')
     parser.add_argument('--follower-cache', type=Path, required=True)
@@ -37,7 +37,6 @@ def main():
     parser.add_argument('--weight-decay', type=float, default=1e-6)
     parser.add_argument('--clip-norm', type=float, default=5.)
     parser.add_argument('--patience', type=int, default=10)
-    parser.add_argument('--eval-samples', type=int, default=4)
     parser.add_argument('--seed', type=int, default=7)
     parser.add_argument('--device', default='cpu')
     parser.add_argument('--output', type=Path, help='New output directory; existing directories are refused')
@@ -46,7 +45,7 @@ def main():
     for name, value in ObjectiveWeights().to_dict().items():
         parser.add_argument('--' + name.replace('_', '-'), type=float, default=value)
     args = parser.parse_args()
-    if (min(args.epochs, args.batch_size, args.max_seq, args.patience, args.eval_samples) < 1
+    if (min(args.epochs, args.batch_size, args.max_seq, args.patience) < 1
             or args.seed < 0 or not math.isfinite(args.lr) or args.lr <= 0
             or not math.isfinite(args.weight_decay) or args.weight_decay < 0
             or not math.isfinite(args.clip_norm) or args.clip_norm <= 0):
@@ -68,15 +67,14 @@ def main():
         source = file_source(path)
         identity[key] = {name: source[name] for name in ('sha256', 'bytes')}
     training_config = {name: getattr(args, name) for name in
-                       ('batch_size', 'lr', 'weight_decay', 'clip_norm', 'patience', 'eval_samples', 'seed', 'max_seq')}
+                       ('batch_size', 'lr', 'weight_decay', 'clip_norm', 'patience', 'seed', 'max_seq')}
     model = build_model(args.route, task, device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     generator = torch.Generator().manual_seed(args.seed)
     first_epoch, best_epoch, best_pop, stale, history = 0, -1, float('inf'), 0, []
     if args.resume:
-        saved = torch.load(args.resume, map_location=device, weights_only=True)
-        if (saved.get('checkpoint_schema') != 'trend_training_v1'
-                or saved.get('checkpoint_kind') != 'epoch_training' or saved['route'] != args.route
+        saved = load_training_checkpoint(args.resume, device)
+        if (saved.get('checkpoint_kind') != 'epoch_training' or saved['route'] != args.route
                 or saved['device'] != str(next(model.parameters()).device)
                 or saved['task_config'] != task or saved['data_identity'] != identity
                 or saved['model_config'] != model_config(args.route, task)
@@ -110,6 +108,8 @@ def main():
                 'objective_weights': weights.to_dict(), 'commit': commit,
                 'resume': str(args.resume) if args.resume else None, 'device': str(device),
                 'torch': torch.__version__, 'tpp_enabled': False,
+                'popularity_target': 'reposts in (To,Tp]', 'training_prediction_source': 'posterior',
+                'evaluation_prediction_source': 'prior', 'evaluation_samples': 1,
                 'train_cascades': len(train_ds), 'valid_cascades': len(valid_ds)}
     (output / ('resume_config.json' if args.resume else 'run_config.json')).write_text(
         json.dumps(run_info, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -124,7 +124,7 @@ def main():
             for name, value in terms.items():
                 running[name] = running.get(name, 0.) + value * b
             seen, steps = seen + b, steps + 1
-        validation, _ = evaluate(model, args.route, valid_batches, device, args.eval_samples, args.seed, weights)
+        validation, _ = evaluate(model, args.route, valid_batches, device, args.seed)
         improved = validation['pop'] < best_pop
         if improved:
             best_pop, best_epoch, stale = validation['pop'], epoch, 0
@@ -149,7 +149,7 @@ def main():
         if stale >= args.patience:
             break
     # Final test is evaluated once, only after validation has chosen a model.
-    best = torch.load(output / 'best.pth', map_location=device, weights_only=True)
+    best = load_training_checkpoint(output / 'best.pth', device)
     if (best['route'] != args.route or best['data_identity'] != identity or best['task_config'] != task
             or best['best_epoch'] != best_epoch or best['best_pop'] != best_pop):
         raise ValueError('Best checkpoint metadata differs from the validation selection')
@@ -157,13 +157,12 @@ def main():
     test_metrics = None
     if not args.skip_test:
         test_ds = dataset(args, task, 'test')
-        test_metrics, predictions = evaluate(model, args.route, loader(test_ds, args.batch_size), device,
-                                             args.eval_samples, args.seed, weights)
+        test_metrics, predictions = evaluate(model, args.route, loader(test_ds, args.batch_size), device, args.seed)
         (output / 'test_predictions.json').write_text(json.dumps(predictions, ensure_ascii=False, indent=2), encoding='utf-8')
     report = {**run_info, 'status': 'COMPLETE', 'task_training': True, 'real_target_supervision_performed': True,
               'completed_epochs': history[-1]['epoch'] + 1, 'best_epoch': best_epoch,
               'best_validation_pop': best_pop, 'test': test_metrics,
-              'selection_metric': 'validation prior-only log2 total MSLE',
+              'selection_metric': 'validation prior-only unrounded log2 popularity MSLE',
               'test_used_for_selection': False, 'sample_dataset_effectiveness_claim': False}
     (output / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(report, ensure_ascii=False, indent=2))
