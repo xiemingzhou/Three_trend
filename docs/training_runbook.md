@@ -1,5 +1,50 @@
 # ⑬监督、变分损失与独立训练入口
 
+## 2026-10-23分阶段修订：第6/7步真实图缓存集成验收入口
+
+本次收到用户附件回传：fae15d2d399b9a87b5ee3d16ec06a995e2e906c7，61项全部通过、无skip，耗时10.340秒。包括清理前后同权重、同输入、同噪声的先验/后验结果、损失、梯度和v2严格加载对照；第4步训练机制回归也全部通过。PyG distributed和原utils的正则转义弃用提示保留，不改原始基线。该结果完成第5步验收，但没有使用真实图缓存执行完整新框架训练。
+
+第6步新增项目级入口`tools/validate_framework.py`，复用原生产训练器，不写第二套训练算法或每轮临时辅助脚本。模型、数据定义、损失权重、评价公式、优化器和原MMCas训练脚本均不修改。新增6项纯报告核查测试在`tests/test_framework_validation.py`，防止集成入口错误接受漏批次、错误损失组合、错误选模或旧预测字段。
+
+### 它实际执行什么
+
+1. **真实数据接入。** 要求To=10800、Tp=86400、K=7。若指定目标sidecar不存在，调用既有prepare_future_labels.py生成新文件并核对global旧总量；已有文件只校验，不覆盖，也不将K=6文件改名当K=7。对原始全记录独立重数，使用已有graph_join检查train/valid/test全部原始ID、来源、时间、计数及model_inputs隔离，沿用既有数据划分。该测试集步骤只是数据一致性审计，不进行测试预测或选模。
+2. **真实模型更新。** 在实际train图缓存中选最短/最长两条，初始化TRAIN观测ActNorm，按真实任务损失分别执行B=2与B=1更新。检查local projection、两级GNN、图读出、ConCat、粉丝、三路投影/门控、曲线编码、先验/后验、ODE隐状态/速率、趋势特征和预测器。每组要求在两步中至少一次有非零梯度及参数变化，不要求每个参数或每个batch都更新。分组更新不能证明每种模态均有效；原属性图消息方向疑点保持原状。
+3. **真实模型恢复。** 保存第2步后的v2模型、AdamW和随机状态，在不中断模型上继续一步，再在严格恢复的模型上执行对应一步；比较损失、参数、优化器状态和Python/NumPy/torch/loader随机序列。另对真实训练样例执行只先验预测，重复评价、禁止后验网络被调用、修改未来标签后核对预测不变。该段两步训练外，两个恢复对照分支各执行一步；不读取验证/测试样例做诊断更新。
+4. **正式CLI闭环。** 直接启动tools/train_trends.py：先训练1轮并--skip-test，再从同目录last.pth恢复到累计2轮；仅验证集选best，严格加载best后执行一次先验测试。默认原样例预计27/6/5条，每轮batch_size=2时14次更新、包含最后B=1；实际计数以global映射审计为准。检查两轮历史、两系数的目标算术、best/last元数据、测试ID和标签，并从保存的标量预测独立手算MSLE/原始MAE/get_smape，对照原MMCas六项报告指标。复核测试指标使用已有预测文件，不再运行一遍测试模型。
+
+与生产训练一致，默认AdamW lr=0.001、weight_decay=1e-6、clip_norm=5、seed=7、kl_beta=0.4、mse_beta=0.5；此处不调参，不比较预测效果，不重新训练原MMCas基线。新大Twitter粉丝文件不能与这套原样例图缓存混拼，仍使用同源mmcas_Twitter粉丝sidecar。
+
+### 服务器命令
+
+```bash
+cd /mnt/share/personal_space/xiemingzhou/projects/Three_trend
+git pull --ff-only
+git rev-parse HEAD
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+python -B -u tools/validate_framework.py \
+  --raw /mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/datasets.pkl \
+  --target-cache data/mmcas_Twitter/future_to10800_tp86400_k7_v1.pkl \
+  --graph-data mmcas_Twitter \
+  --follower-cache data/mmcas_Twitter/follower_to10800_l6_v1.pkl \
+  --global-cache /mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/global_10800.pkl \
+  --device cpu
+```
+
+在现有xmz_concat环境运行。输出按[1/4]到[4/4]标明阶段；这次执行真实图训练、恢复及完整样例CLI，明显比上一轮单元测试更多，不把10.340秒当运行时间预估。某阶段失败会直接抛错，不打印最终PASS。
+
+成功后只有一份持久化验收结果`outputs/framework_validation_*/report.json`，完整路径在末行打印。生产CLI的两个训练进程仍按原训练器写检查点和日志，但都放在临时目录中；核查后连同诊断检查点清理，不保留每轮辅助脚本或重复结果JSON。K=7数据sidecar作为后续训练输入保留。若需要长期保存训练模型，应另用正式train_trends入口；这个命令是验收模式，不提供可供后续训练的best.pth。
+
+请回传这一个report.json的内容；若报错，回传当前阶段标记及完整Traceback。预期status=PASS，source/config指纹与原38条K=7任务一致，三类图/粉丝/目标join均通过，更新组有证据，optimizer_rng_continuation=true，正式CLI完成2轮、验证选模及单次先验测试。记录中明确baseline_training_performed=false、effectiveness_claim=false、attribute_graph_issue_fixed=false。
+
+### 当前已经验证到哪里
+
+本地全套67项：46项通过、21项因缺torch等依赖跳过；新增6项报告检查全部通过。新CLI的--help可在本地正常执行。只读来源检查通过，70份Python文件解析成功（保留原GraphWave Python-2例外），原网络/读出/ConCat来源证据未变。本地原38条数据在内存中构造K=7并完成独立重数，config SHA256仍为a13b45c0f0b2fc7aaed3e3dbfe1e39ba4d824b2e2897a9e8ff2daebe24513837；未写入额外缓存或本轮结果文件。
+
+真实图更新、真实恢复对照和两轮生产CLI在本地尚未运行，必须等服务器本次结果，不能把纯报告单元测试或上一轮61项通过写成这次集成PASS。收到本次PASS后，才可认定“组会修订后的大框架在原样例上重新跑通”；第7步仍需统一整理文档/指南/状态索引，GNN与三类trend的合理性、数据协议和方法效果仍继续作为审查内容。
+
+## 以下保留先前提交的阶段记录
+
 2026-10-23更新：用户已回传48f159f的7项训练检查全部通过（6.742秒、无skip）。第5步清理旧头与分箱路径，不修改下述训练协议，详见[清理记录与回归命令](variational_runbook.md)。下方第4步文字保留当时的阶段状态。
 
 ## 2026-10-22分阶段修订：第4/7步切换标量训练与评价

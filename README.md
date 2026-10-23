@@ -2,7 +2,7 @@
 
 当前进度（2026-10-23）：正式入口为`tools/train_trends.py`，使用`model.variational_popularity.build_variational_popularity_model`。训练读后验趋势，评价只取单次先验趋势，直接输出popularity。当前确认任务为To=3小时、Tp=24小时、K=7；真实未来分箱保留给后验和累计轨迹监督。
 
-第5步已删除旧确定性头、预测分箱求和/累计输出及旧验收脚本。第4步7项训练机制检查已由服务器回传通过；清理后的同权重数值检查待回传，真实图缓存整体训练验收留待第6步。当前命令与证据见[训练说明](docs/training_runbook.md)和[本次清理说明](docs/variational_runbook.md)。
+第5步清理后的61项服务器回归全部通过，包含同权重数值/梯度对照；第6步新增`tools/validate_framework.py`，使用真实图缓存运行正式标量训练、恢复、选模和先验测试，目前待服务器执行。命令与证据见[训练说明](docs/training_runbook.md)和[清理说明](docs/variational_runbook.md)。
 
 ## 历史迁移记录
 
