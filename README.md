@@ -1,5 +1,13 @@
 # Three_trend
 
+当前进度（2026-10-23）：正式入口为`tools/train_trends.py`，使用`model.variational_popularity.build_variational_popularity_model`。训练读后验趋势，评价只取单次先验趋势，直接输出popularity。当前确认任务为To=3小时、Tp=24小时、K=7；真实未来分箱保留给后验和累计轨迹监督。
+
+第5步已删除旧确定性头、预测分箱求和/累计输出及旧验收脚本。第4步7项训练机制检查已由服务器回传通过；清理后的同权重数值检查待回传，真实图缓存整体训练验收留待第6步。当前命令与证据见[训练说明](docs/training_runbook.md)和[本次清理说明](docs/variational_runbook.md)。
+
+## 历史迁移记录
+
+以下保留原阶段记录；旧确定性入口、build_variational_model、预测total/cumulative_increment及相应验收命令已退出当前实现，不应继续运行。完整文档同步在原计划第7步完成。
+
 ⑬已接通独立真实标签训练入口tools/train_trends.py及小样例验收tools/validate_training.py：⑩总量/分箱log2 MSE，⑨在先验路径上追加任务监督并组合四项变分损失；只用验证集选模，测试在选模后评估，支持模型/优化器/RNG断点续训。用户已回传731e485小样例更新及恢复对照PASS，并回传8392691服务器CPU两路线完整27/6/5样例、各2轮训练、epoch恢复、选模及最终测试COMPLETE，见[⑬监督训练说明](docs/training_runbook.md)。原train.py与既有模型不改，尚无效果结论。
 
 ⑪已新增共享预测汇总：⑨⑩模型均输出total[B]（未来新增总量）及cumulative_increment[B,K]（从To开始的累计新增）。⑨另有同次采样的sample_total[M,B]/sample_cumulative_increment[M,B,K]；原bins和模型参数结构不变。用户已回传63c84aa服务器CPU两路线PASS，见[⑪统一输出验收](docs/prediction_summary_runbook.md)。

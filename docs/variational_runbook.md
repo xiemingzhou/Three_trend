@@ -1,6 +1,59 @@
 # ⑨VNOIP未来轨迹适配与验收
 
-最新进度：第4步已将正式训练入口切换到本页新版标量模型，详见[训练与评价修订](training_runbook.md)。下方按提交保留的阶段记录描述各自当时的状态。
+最新进度：第5步已清理旧头与预测分箱路径；第4步训练与评价协议继续使用，详见[训练与评价修订](training_runbook.md)。下方按提交保留的阶段记录描述各自当时的状态。
+
+## 2026-10-23分阶段修订：第5/7步清理旧预测路径
+
+收到用户服务器回传：提交48f159f2509b838da664e86628942ec1077cc357，tests/test_popularity_training.py的7项全部通过、无skip，耗时6.742秒。包括新工厂与完整观测计数、后验主损失及梯度、单次先验评价、MMCas指标、模型/优化器/RNG恢复和旧schema拒绝。PyG distributed与原utils正则字符串的弃用提示不是本次失败，不修改原始基线源码以消除提示。本次是结构清理，不重复改损失或模型算法。
+
+### 删除、保留与调用关系
+
+| 位置 | 本次处理 | 理由 |
+|---|---|---|
+| model/future.py | 删除 | 旧确定性K箱未来头及包装模型已不属于组会确定路线 |
+| model/prediction.py | 删除 | 预测bins求和和逐段累计的total/cumulative_increment读出已取消 |
+| model/variational.py | 保留共用曲线/ODE组件，删除旧VariationalFutureHead、旧包装与工厂 | 删除从To零初值生成未来增量、逆变换/差分、分箱与多样本均值的整条旧路径 |
+| model/variational_popularity.py | 直接继承nn.Module，直接构造现有网络，迁入_context/_normal | 解除临时继承，不再构造后覆盖旧网络，也不保留Identity条件再投影占位 |
+| tools/validate_deterministic.py、validate_prediction_summary.py、validate_variational.py、validate_training.py | 删除 | 原验收针对已删除的旧头/分箱目标，不能继续用于新版；历史结果保留在Git及原文档 |
+| tools/check_local_sources.py | 移除旧头/求和/旧损失的失效断言，核对当前仍保留的来源计算；改为只读 | 不再依赖删除文件，也不再自动覆盖历史manifest或静态结果文件 |
+
+保留的model/variational.py只含positive_integer、truncated_normal_mean、FutureODEFunc、MaskedCurveAttention、CurveEncoder和validate_curve；这些定义与第4步逐项AST一致。源码快照tools/reference_mmcas.py、reference_multitrend.py、reference_vnoip.py及vnoip_source原MLP/TransformerBlock均不修改。原MMCas的train.py和backbone历史forward仍保留为基线，不属于此次删除的确定性未来分箱头。
+
+现在实际依赖为：
+
+```text
+training.engine
+  → VariationalPopularityModel
+    → 原三路编码器产生c
+    → VariationalPopularityHead(nn.Module)
+      → CurveEncoder / 原MLP先验与后验
+      → cumulative_ode.integrate_cumulative_trend + FutureODEFunc
+      → 原seq_feature / Predictor → popularity
+```
+
+真实未来bin标签、future_increment、future_cumulative及cumulative_log_targets中的真实计数前缀和保留；它们构造后验输入、累计轨迹监督和标量目标，不是被删除的预测分箱求和。K=7及To到Tp的8点网格、先验/后验语义、q采样→p采样→q求解→p求解、主损失/重构/KL权重和归约、单次先验评价均不改变。
+
+### 检查点和数值边界
+
+共用组件及_sample/_solve/readout/forward/predict/variational_terms的AST与48f159f一致；_normal一致，_context只去掉已为Identity的条件调用。构造器直接生成H+C输入的原MLP，不新增网络或约束。参数名与维度保持不变，移除的Identity本就无参数/缓冲区；v2检查点格式不升级，是否严格兼容还由服务器跨版本加载检查确认。
+
+清理旧构造器会移除原先创建后丢弃网络时消耗的随机数，因此同一seed从头初始化的权重不承诺与清理前逐项相同；这是构造顺序变化，不新增概率分布或动力学。比较清理前后计算时应装入同一权重、使用同一输入/噪声，而不是以同一seed重新初始化代替同权重对照。
+
+### 当前证据与服务器验收
+
+本地全套61项：40项通过、21项因缺torch等运行依赖跳过。新增test_popularity_cleanup.py两项纯源码检查通过：保留组件/方法AST对照，删除路径存在性及全model/training/tools/tests的失效导入扫描。只读check_local_sources.py通过：68份Python文件解析；原GraphWave单份Python-2语法例外保留；图编码前缀、ConCat字节、粉丝残差块和VNOIP原始网络/读出来源核对通过。它没有执行神经计算，也没有重写历史manifest/结果。
+
+新增一项神经跨版本检查待服务器执行：从Git读取48f159f的两个旧类定义，只在内存编译，装入同一组v2权重，覆盖C=H和C≠H；逐项对照先验预测、后验输出、两条轨迹、四项损失以及网络和c的梯度。前向要求完全一致，梯度容差1e-10。此测试依赖仓库中仍可读取48f159f；当前服务器已具有该提交，不另存旧源码副本或辅助脚本。
+
+```bash
+cd /mnt/share/personal_space/xiemingzhou/projects/Three_trend
+git pull --ff-only
+git rev-parse HEAD
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+python -B -m unittest discover -s tests -v
+```
+
+预期61项全部通过、无skip。全套检查会同时回归第4步训练及v2断点恢复；只新增的清理检查为3项，其中1项执行神经计算。回传完整终端输出即可，不生成本轮辅助脚本或诊断JSON。完整真实图缓存训练和新集成命令仍留待第6步；此时不声称清理后完整框架已重新跑通。旧文档/manifest中的旧路线叙述保留为历史，第7步统一整理。
 
 ## 2026-10-22专项修订：取消c再投影并对齐采样求解顺序
 

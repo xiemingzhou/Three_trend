@@ -112,7 +112,7 @@ class PopularityHeadTests(unittest.TestCase):
                 self.assertEqual(len(contexts), 2)
                 for context, encoding in zip(contexts, encodings):
                     torch.testing.assert_close(context, torch.cat((encoding, condition), -1), atol=0, rtol=0)
-                self.assertIsInstance(head.condition_project, torch.nn.Identity)
+                self.assertFalse(hasattr(head, 'condition_project'))
                 self.assertFalse(any(key.startswith('condition_project.') for key in head.state_dict()))
                 self.assertEqual(head.prior_distribution.linears[0].in_features, 4+width)
                 self.assertEqual(head.post_distribution.linears[0].in_features, 4+width)
@@ -120,7 +120,7 @@ class PopularityHeadTests(unittest.TestCase):
         for network in (default.prior_distribution, default.post_distribution):
             self.assertEqual([(layer.in_features, layer.out_features) for layer in network.linears],
                              [(128, 128)] * 3)
-        self.assertEqual(sum(p.numel() for p in default.condition_project.parameters()), 0)
+        self.assertFalse(hasattr(default, 'condition_project'))
 
     def test_source_order_samples_q_then_p_before_solving_q_then_p(self):
         import torch

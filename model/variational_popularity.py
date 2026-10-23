@@ -1,7 +1,7 @@
 """Source-style posterior training / prior prediction with a scalar readout.
 
-Stage 3: this model API is not yet selected by the training factory. Reuse
-the existing curve encoder/distribution networks and cumulative ODE core.
+The training factory uses this head directly. Shared curve/ODE components
+live in variational.py; no legacy future-bin head is constructed or inherited.
 The observed readout is fused condition c instead of source endpoint states.
 """
 import math
@@ -9,11 +9,11 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from torch.distributions import kl_divergence
+from torch.distributions import Normal, kl_divergence
 
 from data_processing.future_labels import cumulative_time_grid
 from .cumulative_ode import cumulative_log_targets, integrate_cumulative_trend
-from .variational import VariationalFutureHead
+from .variational import CurveEncoder, FutureODEFunc, positive_integer, validate_curve
 from .vnoip_source.mlp import MLP
 
 
@@ -33,8 +33,8 @@ class Predictor(nn.Module):
         return out
 
 
-class VariationalPopularityHead(VariationalFutureHead):
-    """Reuse context networks only; replace all legacy generation/readout APIs.
+class VariationalPopularityHead(nn.Module):
+    """Directly own context networks, cumulative dynamics and scalar readout.
 
     forward/predict sample the prior once. variational_terms generates both
     paths but reads popularity from the posterior only. No weighted task loss.
@@ -42,16 +42,31 @@ class VariationalPopularityHead(VariationalFutureHead):
     def __init__(self, future_bins, future_edges, observation_fraction,
                  condition_hidden=64, latent_hidden=64, heads=2,
                  rtol=1e-3, atol=1e-4):
-        super().__init__(future_bins, future_edges, observation_fraction,
-                         condition_hidden, latent_hidden, heads, rtol, atol)
-        # _context concatenates the curve encoding with c directly. Identity
-        # reuses that method without retaining a learned projection of c.
-        self.condition_project = nn.Identity()
-        if condition_hidden != latent_hidden:
-            for name in ('prior_distribution', 'post_distribution'):
-                setattr(self, name, MLP(
-                    dim_in=latent_hidden + condition_hidden, dim_hidden=2 * latent_hidden,
-                    dim_out=2 * latent_hidden, num_hidden=2, activation=nn.ReLU()))
+        super().__init__()
+        for name, value in (('future_bins', future_bins), ('condition_hidden', condition_hidden),
+                            ('latent_hidden', latent_hidden), ('heads', heads)):
+            positive_integer(value, name)
+        if not math.isfinite(observation_fraction) or not 0 < observation_fraction < 1:
+            raise ValueError('Require explicit To/Tp in (0,1)')
+        edges = torch.as_tensor(future_edges, dtype=torch.float64)
+        if (edges.ndim != 1 or len(edges) != future_bins or not torch.isfinite(edges).all()
+                or (edges <= 0).any() or (edges > 1).any()
+                or (edges[1:] <= edges[:-1]).any() or edges[-1].item() != 1.):
+            raise ValueError('future_edges must have K strictly increasing tau right edges ending at 1')
+        if not all(math.isfinite(v) and v > 0 for v in (rtol, atol)):
+            raise ValueError('ODE tolerances must be finite and positive')
+        self.future_bins, self.condition_hidden, self.latent_hidden = future_bins, condition_hidden, latent_hidden
+        self.observation_fraction = float(observation_fraction)
+        self.rtol, self.atol = rtol, atol
+        self.register_buffer('future_edges', edges)
+        self.curve_encoder = CurveEncoder(latent_hidden, heads)
+        self.prior_distribution = MLP(
+            dim_in=latent_hidden + condition_hidden, dim_hidden=2 * latent_hidden,
+            dim_out=2 * latent_hidden, num_hidden=2, activation=nn.ReLU())
+        self.post_distribution = MLP(
+            dim_in=latent_hidden + condition_hidden, dim_hidden=2 * latent_hidden,
+            dim_out=2 * latent_hidden, num_hidden=2, activation=nn.ReLU())
+        self.intensity_ode_func = FutureODEFunc(latent_hidden)
         num_units = future_bins + 1
         self.seq_feature = nn.Sequential(
             nn.Linear(num_units, num_units*2),
@@ -61,6 +76,22 @@ class VariationalPopularityHead(VariationalFutureHead):
             nn.Linear(num_units*2, num_units)
         )
         self.pred = Predictor(dim=condition_hidden + num_units)
+
+    def _context(self, condition, observed_curve, observed_valid):
+        if (not torch.is_tensor(condition) or condition.ndim != 2 or condition.shape[0] < 1
+                or condition.shape[1] != self.condition_hidden or not torch.is_floating_point(condition)
+                or not torch.isfinite(condition).all()):
+            raise ValueError(f'Expected finite observed condition [B,{self.condition_hidden}]')
+        validate_curve(observed_curve, observed_valid, condition)
+        # Both observed and posterior curves use t/Tp; input observations use t/To.
+        curve = observed_curve.clone()
+        curve[..., 1] = curve[..., 1] * self.observation_fraction
+        context = torch.cat((self.curve_encoder(curve, observed_valid), condition), dim=-1)
+        return self._normal(self.prior_distribution(context)), curve
+
+    def _normal(self, parameters):
+        mu, raw_scale = parameters.split(self.latent_hidden, dim=-1)
+        return Normal(mu, 0.1 + 0.9 * torch.sigmoid(raw_scale))
 
     def _sample(self, distribution, noise=None):
         if noise is None:
