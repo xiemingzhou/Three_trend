@@ -1,5 +1,11 @@
 # ⑩确定性未来分箱预测头
 
+## 已退出当前实现（2026-10-23）
+
+旧⑩确定性未来分箱头已按组会要求删除。下方命令、接口与PASS只对应历史版本，不应在当前main运行。当前直接输出popularity，见[当前接口](requirements_and_interfaces.md)及[训练说明](training_runbook.md)。历史验证结果保留，不代表新版自动通过。
+
+## 历史记录（以下按原阶段保留）
+
 后续⑪接口更新：模型保留bins，新增total[B]和cumulative_increment[B,K]，独立head计算不变；旧验收结果对应当时代码，以下“不输出总量”描述为⑩阶段历史边界。当前K=6/To=10800/Tp=86400等宽已由用户确认用于⑫，⑪命令见prediction_summary_runbook.md。
 
 2026-10-16用户已回传本页服务器PASS，源码ea2421f，K=6仅验证配置；报告outputs/deterministic_validation_10ewgopj/report.json。文档更新无需重跑。正式未来箱边界、标签及任务训练仍未定义。

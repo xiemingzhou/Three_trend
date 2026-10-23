@@ -1,5 +1,76 @@
 # 已确认范围与接口
 
+## 当前约定：标量popularity（2026-10-23）
+
+本节是当前接口依据，下方2026-10-16等阶段内容只用于追溯。最新组会与用户确认优先于旧指南；本次没有改写学长指南。当前实现源码为`05b89ac`，真实缓存证据见[单份服务器回传](scalar_framework_validation_20261023.json)。
+
+### 数据到预测的实际调用地图
+
+```text
+tools/train_trends.py::main
+  → CascadeData → FollowerCascadeData → FutureTargetData → future_collate_fn
+  → training.engine.build_model → build_variational_popularity_model
+  → train_step → train_forward → prepare_inputs
+    → ThreeTrendEncoder → MMCas.encode_observed
+      → encode_graph → graph_z / spatial_events
+      → ConCat.logprob → h_obs / interval_integrals
+    → ThreeTrendFusion(g, h_obs, interval_integrals, FollowerTCN(...)) → c
+    → VariationalPopularityHead.variational_terms
+      → CurveEncoder(观测) + c → prior_distribution → p
+      → CurveEncoder(观测+真实未来) + c → post_distribution → q
+      → q采样 → p采样 → q求解 → p求解
+      → q的log趋势 → seq_feature；与c拼接 → Predictor → popularity[B]
+    → task_objective → backward → 梯度裁剪 → AdamW.step
+  → evaluate → prepare_inputs → model.predict（仅p，单次采样）
+    → 预测完成后取targets计算指标 → 验证选best → 选模后最终测试
+```
+
+### 接口、时间与计数
+
+| 对象 | 形状/语义 | 实现依据 |
+|---|---|---|
+| model_inputs | 只含观测字段；排除cascade_label_data及targets | training/engine.py::prepare_inputs；model/utils/future_data.py |
+| graph_z / spatial_events | 默认[B,40] / [B,N,100]；图mask只标有效事件节点 | model/spatiotemporal.py::encode_graph |
+| c | 默认[B,64]，三路融合后直接参与分布及标量读出，不再二次学习投影 | model/trends.py；model/variational_popularity.py::_context/readout |
+| observed_curve | [B,Nobs,2]，通道为log2(1+累计转发数)、t/To；prefix mask控制padding | model/utils/observed_curve.py；validate_curve |
+| future_bin_counts | 原始非负整数[B,7]，只通过训练专用后验/重构接口传入 | data_processing/future_labels.py；variational_terms |
+| observed_reposts | 完整t<=To转发数[B]，不含根帖，不以图max_seq长度代替 | training/engine.py::prepare_inputs |
+| target_log_cumulative | [B,8]，To时完整观测数量及七个未来端点的完整累计数量，经log2(1+N)变换 | model/cumulative_ode.py::cumulative_log_targets |
+| ODE log_cumulative | [B,8]；与上述全程累计目标同尺度；作为趋势特征及重构量 | integrate_cumulative_trend |
+| popularity | [B]非负实数，由Predictor直接输出；标签future_increment为(To,Tp]原始整数转发数 | readout；model/objectives.py |
+
+To=10800秒，Tp=86400秒（相对根帖），K=7，完整未来边界为`[10800,21600,32400,43200,54000,64800,75600,86400]`。t=To属观测，未来箱为(left,right]，内部边界归前箱。根帖不计转发数，重复用户按不同事件计入，重复事件ID报错。标签使用完整记录，图max_seq截断不截断标签或观测数量曲线。
+
+粉丝L=6、每箱1800秒；根帖作者粉丝数计首箱，重复用户按事件计入。三个特征为log1p(已知粉丝数和)、log1p(事件数)、已知属性比例；真实空箱与padding不同，全部属性缺失使用已学习缺失向量。数据集属性时间未记录，不声称这些是用户历史涨粉记录。
+
+### 曲线、先验/后验与读出
+
+`_context`将观测时间t/To乘To/Tp，统一成t/Tp；数量仍为全程累计转发量。后验把七个真实未来端点接在每条有效观测曲线末尾；`observed_reposts + future_bin_counts.cumsum`用于构造完整累计目标，标签detach。这一真实标签累计不是被删除的预测区间求和输出。
+
+ODE从根帖时间0、数量0积分，时间网格为`[0,To/Tp,...未来七个端点/Tp]`。预测器和重构读取To至Tp八点，丢弃初始0点；不逆log后差分，不从预测bins求总量或累计。先验只编码观测，后验编码观测与真实未来，两者共同读取c；共享CurveEncoder和ODE参数，分布MLP分开。参数标准差保持原来源的`0.1+0.9*sigmoid`。
+
+默认seq_feature为8→16→16→8，中间两处ReLU；趋势特征与c64拼成72维，Predictor为72→144→72→1，第一层后ReLU，输出Softplus。参考原VNOIP网络的计算，输入观测条件改为本项目c。训练主任务读q生成趋势，预测无论train/eval模式均只读p；评价每个rawID固定一个噪声样本，不做多采样均值。
+
+### 损失、指标和持久化
+
+```text
+L = mean((log2(1+popularity_q)-log2(1+y_future))²)
+    + 0.5 × (reconstruction_q + reconstruction_p)
+    + 0.4 × (KL(q||p) + terminal_alignment)
+```
+
+两条重构分别对[B,8]取mean，再相加乘0.5，不额外除2。高斯KL按隐维求和再除B；终态隐向量softmax对称KL除2B。标签不反传，不增加先验popularity主损失、预测分箱损失或ConCat事件似然。ConCat既有0.1能量正则继续通过自定义backward影响更新，它没有另加到日志打印的objective标量中。
+
+验证按未舍入的先验单次pop MSLE选best，测试在选模后执行一次。MMCas六项指标直接调用model/utils/utils.py；另外保留原始MAE及未舍入MSLE。get_smape与Metric.smape公式不同，分别报告，不能只看同名。未定义相关性/R²输出null。此次仅接通口径，没有完成公平的MMCas效果对照。
+
+v2检查点schema为trend_popularity_training_v2，含模型、优化器及随机状态；恢复要求同设备、数据、模型和训练配置，按epoch边界恢复，v1明确拒绝。正式训练保存best/last；validate_framework在临时目录验证后删除权重，只保留一个报告JSON和输入sidecar。
+
+### 退出当前实现的部分
+
+旧确定性未来头、旧VariationalFutureHead、预测逆变换/差分与bins/total/cumulative_increment汇总、计数空间多采样均值，以及相应四个旧验收入口已删除。原MMCas train.py和历史forward保留为来源基线。旧结果只能证明对应版本，不自动验收新版。
+
+## 历史记录（以下按原阶段保留）
+
 ## 当前⑬实施范围（2026-10-16）
 
 用户授权实施⑬。新独立训练入口复用已验收模型与⑫真实标签；原train.py/编码器/ConCat/TCN/未来生成器不改。model/objectives.py从参考提取pop/bins两项log2(1+计数)MSE并验证[B,K]/[B]/[B,K]形状及计数一致，监督detach。⑩损失pop+bin_weight*bins；⑨同次先验路径承担pop/bin监督，加现有Gaussian KL、终点对齐、后验/先验轨迹重构。ConCat似然不启用。

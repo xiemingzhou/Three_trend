@@ -1,5 +1,45 @@
 # ⑬监督、变分损失与独立训练入口
 
+## 当前验收结论与保留模型的训练方式（2026-10-23）
+
+第6步用户回传已复核通过，源码05b89ac27453c5a45009591cf38c9591cf9c9538。当前七步迁移完成；本次第7步只归档回传并同步文档/索引，未修改模型、训练或学长指南原件。下方分阶段记录中的“待服务器”描述保留为当时状态，以本节为准。
+
+### 回传、复核与结论
+
+原始报告由用户控制台附件提取，字段原样保存在[scalar_framework_validation_20261023.json](scalar_framework_validation_20261023.json)，原服务器位置为`outputs/framework_validation_f67ly0_a/report.json`。本地没有SSH读取服务器checkpoint。报告在CPU/torch2.7.1+cu128下耗时59.160982秒。
+
+- 原38条全记录独立重数、27/6/5全部join通过，完整观测转发250，未来转发602，Tp后197；未来七箱合计为[201,129,54,40,59,65,54]。训练/验证/测试未来总量465/92/45与旧global标签逐条一致。
+- 两条真实训练级联图长度1/26，分别做B=2与B=1更新。16组参数均在两步中测到非零梯度及实际更新；有梯度不等于每种模态语义均有效，也没有分离普通任务与ConCat隐式正则各自贡献。
+- v2模型、优化器及随机状态保存后，继续一步与恢复后继续一步一致；先验重复预测及改变未来标签不影响预测均通过。这是小步恢复数值对照，加上后述epoch恢复执行，不声称完整两轮不中断/中断逐参数对照已完成。
+- 正式CLI先训练1轮且skip-test，再恢复到累计2轮，每轮14次更新，共28次。验证pop从1.5962707798到1.3152858714，best_epoch=1（第二轮）。测试在验证选best后仅用先验单次样本，不参与选模。
+- 5条测试预测的原始MAE=3.0183177948，未舍入MSLE=0.2580023825。MMCas口径：MSLE=0.2580，MALE=0.4484，PCC=0.2212，MAPE=0.1266，SMAPE=0.1198，R²=-0.0871；旧get_smape=0.1266272992，与Metric.smape分开记录。
+- 本地独立手算MSLE=0.2580023654，与torch报告相差约1.71e-8；MAE一致，六项四位小数指标一致，五条目标与本地原始计数一致。损失权重算术和验证best选择也已核对。
+
+它证明新版在原样例上的工程闭环。两轮、五条测试不构成效果或最优性结论；本次没有训练MMCas基线，属性图问题仍未修复。日志中的末批裁剪前范数16.83/29.82不是裁剪失效证明。NumPy数组列表转Tensor警告属于性能提示。
+
+验收程序已清理临时训练目录和checkpoint，只持久化一个报告JSON以及K=7输入sidecar。因此当前没有从这次验收保留下来的best.pth供后续训练。无需为本次文档提交重跑已通过的验收。
+
+### 需要保存权重时的正式训练命令
+
+以下是后续正式训练的用法，不是本次需要追加执行的任务。使用现有xmz_concat环境和同源mmcas_Twitter缓存，选择尚不存在的输出目录；K从目标sidecar读取。
+
+```bash
+cd /mnt/share/personal_space/xiemingzhou/projects/Three_trend
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+python -B -u tools/train_trends.py \
+  --target-cache data/mmcas_Twitter/future_to10800_tp86400_k7_v1.pkl \
+  --graph-data mmcas_Twitter \
+  --follower-cache data/mmcas_Twitter/follower_to10800_l6_v1.pkl \
+  --global-cache /mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/global_10800.pkl \
+  --epochs 2 --batch-size 2 --seed 7 --device cpu \
+  --mse-beta 0.5 --kl-beta 0.4 \
+  --output outputs/popularity_run_01 --skip-test
+```
+
+上述命令只训练和验证并保留best/last；去掉--skip-test可在验证选模完成后执行一次最终测试。正式实验应在选模和参数配置结束后才决定测试，不反复查看测试结果调参。续训时用相同数据、设备、模型及超参数，将--output替换为`--resume outputs/popularity_run_01/last.pth`，--epochs表示期望累计总轮数。v1分箱checkpoint拒绝加载；v2恢复仅承诺已记录的epoch边界条件，不恢复任意批中间位置。历史异常中断日志重复问题仍在审查台账中。
+
+当前调用关系和损失完整定义见[接口约定](requirements_and_interfaces.md)，来源边界见[移植记录](migration_manifest.md)。以下保留第6步验收命令及历次提交过程，历史状态不覆盖本节结论。
+
 ## 2026-10-23分阶段修订：第6/7步真实图缓存集成验收入口
 
 本次收到用户附件回传：fae15d2d399b9a87b5ee3d16ec06a995e2e906c7，61项全部通过、无skip，耗时10.340秒。包括清理前后同权重、同输入、同噪声的先验/后验结果、损失、梯度和v2严格加载对照；第4步训练机制回归也全部通过。PyG distributed和原utils的正则转义弃用提示保留，不改原始基线。该结果完成第5步验收，但没有使用真实图缓存执行完整新框架训练。

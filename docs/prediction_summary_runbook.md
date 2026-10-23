@@ -1,5 +1,11 @@
 # ⑪统一预测总量与累计新增轨迹
 
+## 已退出当前实现（2026-10-23）
+
+旧⑪预测分箱求和与逐段累计输出已按组会要求删除。下方命令、接口与PASS只对应历史版本，不应在当前main运行。当前直接输出popularity，见[当前接口](requirements_and_interfaces.md)及[训练说明](training_runbook.md)。历史验证结果保留，不代表新版自动通过。
+
+## 历史记录（以下按原阶段保留）
+
 当前范围仅⑪：复用已验收①—⑦/⑨/⑩，新增共享的无参数读出。⑫真实标签和数据接入已通过服务器验收；⑬任务损失/训练未实施，train.py不变。⑫标签中的future_increment/future_cumulative是监督，本页total/cumulative_increment是预测，名称与用途分开。
 
 服务器验收已通过：用户回传63c84aa6540c97a10856b00c7a7b6bbd44eb4458、torch 2.7.1+cu128、CPU，两路线均PASS；⑨采样3次，对齐27条训练记录、检查2条不等长样例。报告outputs/prediction_summary_validation_7uml3ypi/report.json。历史checkpoint均未提供，仅验证本轮保存/严格重加载；task_training=false、real_target_supervision_performed=false。本次文档记录无需重跑。

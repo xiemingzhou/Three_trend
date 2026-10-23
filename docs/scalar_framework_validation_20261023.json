@@ -1,0 +1,437 @@
+{
+  "status": "PASS",
+  "stage": "6/7 scalar framework integration",
+  "commit": "05b89ac27453c5a45009591cf38c9591cf9c9538",
+  "torch": "2.7.1+cu128",
+  "device": "cpu",
+  "seconds": 59.16098214685917,
+  "task_config": {
+    "observation_seconds": 10800.0,
+    "prediction_seconds": 86400.0,
+    "future_bins": 7,
+    "binning": "equal_width",
+    "boundaries_seconds": [
+      10800.0,
+      21600.0,
+      32400.0,
+      43200.0,
+      54000.0,
+      64800.0,
+      75600.0,
+      86400.0
+    ],
+    "tau_edges": [
+      0.14285714285714285,
+      0.2857142857142857,
+      0.42857142857142855,
+      0.5714285714285714,
+      0.7142857142857143,
+      0.8571428571428571,
+      1.0
+    ],
+    "boundary_rule": "(left,right]; internal boundary belongs to earlier bin",
+    "root_counted": false,
+    "repeat_user_policy": "per_event",
+    "duplicate_event_policy": "error",
+    "full_event_records": true,
+    "target_scale": "raw integer count"
+  },
+  "target_config_sha256": "a13b45c0f0b2fc7aaed3e3dbfe1e39ba4d824b2e2897a9e8ff2daebe24513837",
+  "source": {
+    "path": "/mnt/share/personal_space/xiemingzhou/projects/mmcas_stage1/MMCas-AAAI/data/Twitter/datasets.pkl",
+    "sha256": "0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7",
+    "bytes": 352724
+  },
+  "split_counts": {
+    "train": 27,
+    "valid": 6,
+    "test": 5
+  },
+  "training_scope": "All supplied training-split cascades for two CLI epochs, plus two-cascade diagnostics",
+  "objective_weights": {
+    "kl_beta": 0.4,
+    "mse_beta": 0.5
+  },
+  "independent_recount": {
+    "checked_cascades": 38,
+    "all_records_recounted": true,
+    "root_excluded": true,
+    "graph_truncation_used": false
+  },
+  "legacy_total_audit": {
+    "mapped_cascades": 38,
+    "splits": {
+      "train": 27,
+      "valid": 6,
+      "test": 5
+    },
+    "legacy_totals_equal": true,
+    "sidecar_records_outside_mapping": 0
+  },
+  "graph_follower_target_joins": {
+    "graph_data": "mmcas_Twitter",
+    "splits": {
+      "train": {
+        "joined_cascades": 27,
+        "all_rows_checked": true,
+        "future_reposts": 465,
+        "examples": [
+          "1395939264731303939",
+          "1391580405598461954"
+        ]
+      },
+      "valid": {
+        "joined_cascades": 6,
+        "all_rows_checked": true,
+        "future_reposts": 92,
+        "examples": [
+          "1398620234462863365",
+          "1397391634766069767"
+        ]
+      },
+      "test": {
+        "joined_cascades": 5,
+        "all_rows_checked": true,
+        "future_reposts": 45,
+        "examples": [
+          "1398123024889548802",
+          "1388773371844902913"
+        ]
+      }
+    },
+    "joined_cascades": 38,
+    "targets_separate_from_model_inputs": true,
+    "model_forward_performed": false
+  },
+  "real_training_diagnostic": {
+    "raw_ids": [
+      "1394185680750747651",
+      "1389795720861863944"
+    ],
+    "graph_lengths": [
+      1,
+      26
+    ],
+    "history": [
+      {
+        "batch_size": 2,
+        "loss_terms": {
+          "objective": 55.69623565673828,
+          "pop": 27.166263580322266,
+          "gaussian_kl": 0.00749927619472146,
+          "terminal_alignment": 0.32013046741485596,
+          "posterior_reconstruction": 28.66024398803711,
+          "prior_reconstruction": 28.13759994506836
+        },
+        "preclip_gradient_norm": 10.576642990112305
+      },
+      {
+        "batch_size": 1,
+        "loss_terms": {
+          "objective": 12.585429191589355,
+          "pop": 6.879892349243164,
+          "gaussian_kl": 0.006618030834943056,
+          "terminal_alignment": 0.261266827583313,
+          "posterior_reconstruction": 5.5488667488098145,
+          "prior_reconstruction": 5.647900104522705
+        },
+        "preclip_gradient_norm": 7.499852657318115
+      }
+    ],
+    "updated_groups": {
+      "local_projection": {
+        "postclip_abs_gradient_sum": 0.042974511976353824,
+        "max_parameter_change": 0.0009999582543969154,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "tweet_gnn": {
+        "postclip_abs_gradient_sum": 0.34991504438221455,
+        "max_parameter_change": 0.001000821590423584,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "cascade_gnn": {
+        "postclip_abs_gradient_sum": 10.804292383370921,
+        "max_parameter_change": 0.0010013505816459656,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "graph_readout": {
+        "postclip_abs_gradient_sum": 13.693045794963837,
+        "max_parameter_change": 0.0010013580322265625,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "concat": {
+        "postclip_abs_gradient_sum": 23.005702439695597,
+        "max_parameter_change": 0.001001354306936264,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "follower": {
+        "postclip_abs_gradient_sum": 199.7729642689228,
+        "max_parameter_change": 0.0010013580322265625,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "graph_fusion": {
+        "postclip_abs_gradient_sum": 11.659266710281372,
+        "max_parameter_change": 0.0010013356804847717,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "observed_fusion": {
+        "postclip_abs_gradient_sum": 6.739166080951691,
+        "max_parameter_change": 0.0010013505816459656,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "gate": {
+        "postclip_abs_gradient_sum": 21.61897850036621,
+        "max_parameter_change": 0.0010012565180659294,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "curve_encoder": {
+        "postclip_abs_gradient_sum": 0.05918766998455709,
+        "max_parameter_change": 0.0010011210106313229,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "prior": {
+        "postclip_abs_gradient_sum": 3.0186346089467406,
+        "max_parameter_change": 0.0010013505816459656,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "posterior": {
+        "postclip_abs_gradient_sum": 3.4801709121093154,
+        "max_parameter_change": 0.0010013575665652752,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "ode_hidden": {
+        "postclip_abs_gradient_sum": 31.20506453514099,
+        "max_parameter_change": 0.0010013580322265625,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "ode_rate": {
+        "postclip_abs_gradient_sum": 115.80037045478821,
+        "max_parameter_change": 0.0010013580322265625,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "seq_feature": {
+        "postclip_abs_gradient_sum": 0.5241359565407038,
+        "max_parameter_change": 0.0010013431310653687,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      },
+      "predictor": {
+        "postclip_abs_gradient_sum": 204.1670538187027,
+        "max_parameter_change": 0.0010013580322265625,
+        "steps_with_gradient_and_update": [
+          0,
+          1
+        ]
+      }
+    },
+    "training_steps_before_save": 2,
+    "continuation_steps_per_path": 1,
+    "optimizer_rng_continuation": true,
+    "prior_only_repeatable_prediction": true,
+    "prediction_independent_of_future_labels": true,
+    "temporary_checkpoints_retained": false
+  },
+  "production_cli": {
+    "history": [
+      {
+        "epoch": 0,
+        "optimizer_steps": 14,
+        "train": {
+          "objective": 15.539304415384928,
+          "pop": 4.4863773076622575,
+          "gaussian_kl": 0.08238581102341413,
+          "terminal_alignment": 0.2920315640944022,
+          "posterior_reconstruction": 10.923970293115687,
+          "prior_reconstruction": 10.882350197544804
+        },
+        "validation": {
+          "pop": 1.596270779768626,
+          "popularity_mae": 9.434930801391602,
+          "legacy_get_smape": 0.2616007700562477,
+          "cascades": 6,
+          "posterior_used": false,
+          "samples": 1,
+          "mmcas": {
+            "msle": 1.5963,
+            "male": 0.9653,
+            "pcc": -0.6014,
+            "mape": 0.2616,
+            "smape": 0.2436,
+            "r2": -0.1648
+          }
+        },
+        "best_epoch": 0,
+        "best_validation_pop": 1.596270779768626,
+        "last_preclip_gradient_norm": 16.83128547668457,
+        "seconds": 17.71262490004301
+      },
+      {
+        "epoch": 1,
+        "optimizer_steps": 14,
+        "train": {
+          "objective": 5.203851346616392,
+          "pop": 1.5091426687108145,
+          "gaussian_kl": 0.5671557121806674,
+          "terminal_alignment": 0.21917687052929843,
+          "posterior_reconstruction": 3.410448777454871,
+          "prior_reconstruction": 3.349902476425524
+        },
+        "validation": {
+          "pop": 1.3152858714262645,
+          "popularity_mae": 9.226329326629639,
+          "legacy_get_smape": 0.260113204518954,
+          "cascades": 6,
+          "posterior_used": false,
+          "samples": 1,
+          "mmcas": {
+            "msle": 1.3153,
+            "male": 0.9386,
+            "pcc": 0.5867,
+            "mape": 0.2601,
+            "smape": 0.2377,
+            "r2": 0.0402
+          }
+        },
+        "best_epoch": 1,
+        "best_validation_pop": 1.3152858714262645,
+        "last_preclip_gradient_norm": 29.824203491210938,
+        "seconds": 18.32949250563979
+      }
+    ],
+    "completed_epochs": 2,
+    "optimizer_steps": 28,
+    "best_epoch": 1,
+    "best_validation_pop": 1.3152858714262645,
+    "test": {
+      "pop": 0.258002382516861,
+      "popularity_mae": 3.0183177947998048,
+      "legacy_get_smape": 0.12662729918956755,
+      "cascades": 5,
+      "posterior_used": false,
+      "samples": 1,
+      "mmcas": {
+        "msle": 0.258,
+        "male": 0.4484,
+        "pcc": 0.2212,
+        "mape": 0.1266,
+        "smape": 0.1198,
+        "r2": -0.0871
+      }
+    },
+    "test_predictions": [
+      {
+        "raw_cascade_id": "1398123024889548802",
+        "popularity": 10.626140594482422,
+        "target_popularity": 9
+      },
+      {
+        "raw_cascade_id": "1388773371844902913",
+        "popularity": 9.646587371826172,
+        "target_popularity": 5
+      },
+      {
+        "raw_cascade_id": "1399353163946217479",
+        "popularity": 9.500527381896973,
+        "target_popularity": 14
+      },
+      {
+        "raw_cascade_id": "1388689649305104385",
+        "popularity": 9.685532569885254,
+        "target_popularity": 11
+      },
+      {
+        "raw_cascade_id": "1398208248960880640",
+        "popularity": 9.004920959472656,
+        "target_popularity": 6
+      }
+    ],
+    "hand_test_metrics": {
+      "pop": 0.2580023654453895,
+      "popularity_mae": 3.0183177947998048,
+      "legacy_get_smape": 0.12662730245610324
+    },
+    "data_identity": {
+      "raw_sha256": "0d3deee2981e32707a85f7801e361dfda4741427b971ff73a92b1939e98d68a7",
+      "raw_bytes": 352724,
+      "target_config_sha256": "a13b45c0f0b2fc7aaed3e3dbfe1e39ba4d824b2e2897a9e8ff2daebe24513837",
+      "target": {
+        "sha256": "8a461d519eacfa44a44006111b22d9c37f61e7193f0bf65d1b3983813fca7c04",
+        "bytes": 5862
+      },
+      "follower": {
+        "sha256": "566d72617e9e9242439449a249e428cb30c2a788feeb6ad17b20c4d2f10fff5e",
+        "bytes": 17764
+      },
+      "global": {
+        "sha256": "752e78bbc6370c6b33c17642fc6ad9d8020b6eec5a134c5058875bc6e6eca8c7",
+        "bytes": 96710
+      },
+      "graph_train": {
+        "sha256": "0a35d7e7adeebb4cd63e66683f55512beb042083ecde292f6210245e6c37cfb6",
+        "bytes": 2270091
+      },
+      "graph_valid": {
+        "sha256": "1b94341ca9db8c176ca5ef89201fa0fcecef78a33d994ae6f6ba1a5e6bfdb96c",
+        "bytes": 273528
+      },
+      "graph_test": {
+        "sha256": "2b5076ea8135ef38fd4c7d9f51cb64e0d6f022590ba28df52eeed1bd72953110",
+        "bytes": 739684
+      }
+    },
+    "checkpoint_schema": "trend_popularity_training_v2",
+    "test_used_for_selection": false,
+    "initial_run_test_skipped": true,
+    "temporary_training_files_retained": false
+  },
+  "task_training": true,
+  "real_target_supervision_performed": true,
+  "effectiveness_claim": false,
+  "baseline_training_performed": false,
+  "attribute_graph_issue_fixed": false,
+  "limitations": "Recorded sample caches only; original graph semantics and attribute-time protocol retained."
+}

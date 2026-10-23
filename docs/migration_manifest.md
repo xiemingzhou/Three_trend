@@ -1,5 +1,25 @@
 # Migration manifest
 
+## 当前来源与适配边界（2026-10-23）
+
+下方英文清单及SHA表保留原移植阶段证据，其中“当前”、确定性头、To零初值、c再投影和多样本均值等表述只对应当时版本。当前正式实现参见[接口约定](requirements_and_interfaces.md)，服务器证据见[05b89ac验收](scalar_framework_validation_20261023.json)。本次文档更新没有重新核验论文全文，也不把源码一致性当成论文正确性的证明。
+
+| 部分 | 原始依据 | 当前处理与理由 |
+|---|---|---|
+| 两级图/逐事件表示 | MMCas-AAAI；tools/reference_mmcas.py | 保留图编码核心；增加有效节点平均图摘要。属性图消息方向沿用且已有隔离问题，尚未修复 |
+| 观测时间模块 | ConCat来源；model/temporal/concat_neural.py | 固定ConCat，输出状态与积分；保留能量正则，不启用严格事件似然 |
+| 粉丝TCN/融合 | multitrend_reference.py；tools/reference_multitrend.py；用户采纳学长的事件分箱纠正 | 残差块来源计算保留；五通道历史快照改为三通道事件聚合、prefix mask及缺失向量；维度/接线属于本项目适配，不冒充原论文网络 |
+| 曲线编码、分布MLP、seq_feature/Predictor | 原VNOIP；tools/reference_vnoip.py；model/vnoip_source | 保留来源层次、激活和标准差映射；序列长度依K+1配置，观测条件改为三路c，直接拼接，不再对c做额外学习投影 |
+| 后验学习与采样次序 | 原VNOIP训练源码；用户确认恢复原方式 | 训练用q生成趋势读标量，p/q均重构并做KL/终态对齐；q采样→p采样→q求解→p求解；预测仅p单次采样 |
+| ODE全程数量语义 | 原VNOIP累计趋势方式；用户确认统一 | 从根帖0积分，学习log2(1+N)；To至Tp八点用于趋势特征和重构，不读初始0点；旧未来增量轨迹路径删除 |
+| 正速率与数值修复 | 原VNOIP截断正态期望；既有F10独立尾部/ODE检查 | 保留数学含义；使用稳定尾部计算和[B,1]导数形状适配。不是把期望改为简单截零 |
+| 真实标签与监督 | 用户确认To/Tp/K=7、计数规则与0.5/0.4；原VNOIP损失组合；MMCas计数窗口/指标 | sidecar原始整数、完整观测基数、八点累计目标；两个重构mean、KL归约保持已讨论语义。最终popularity为(To,Tp]新增数 |
+| 输出与训练工程 | 最新组会、用户确认；本项目新增适配 | 删除确定性未来头和预测分箱汇总；数据接入、预测标签隔离、按ID噪声、v2恢复、指标入口及集成报告属于工程实现 |
+
+来源快照不改写。新代码并非原VNOIP整项目的无修改复现；替换观测表示及任务窗口是必要适配。保留/适配/数值修复/新增工程均应分别说明，不能以PASS声称“最优”。原许可证确认状态按下方原记录保留。
+
+## 历史记录（以下按原阶段保留）
+
 Local MMCas-AAAI sources, no Git metadata. Copyright headers retained; license file not found, status unconfirmed.
 
 ①③ graph/event computations unchanged (AST check). ② adds masked mean after cg_back, including root. Original temporal source unchanged. ⑦ retains standalone MultiTrendHead lines 70-92 projections/log1p integral/gated sum; both two-way ablation and three-way encoder now exist. Original forward prediction retained as historical baseline. ⑩ deterministic head is now extracted; no task loss/labels or ⑪ total/cumsum are added. README describes current project; original requirements are historical inventory, not an install instruction.
