@@ -37,6 +37,7 @@
 | 当前接口、先验/后验、损失及张量含义 | [接口约定](docs/requirements_and_interfaces.md) |
 | 真实缓存验收、正式训练及恢复 | [训练说明](docs/training_runbook.md) |
 | 七步提交与证据边界 | [进度与证据](docs/progress_and_validation.md) |
+| Twitter级联/用户图片目录、URL复用与重新提取 | [图片说明](docs/image_media_inspection.md#图片emb接入2026-10-29用户授权后) |
 | 复用来源、必要适配及历史SHA | [移植记录](docs/migration_manifest.md) |
 | K=7真实未来标签 | [标签说明](docs/future_labels_runbook.md) |
 | 粉丝事件分箱与TCN | [粉丝说明](docs/follower_runbook.md) |

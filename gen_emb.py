@@ -2,6 +2,7 @@ import pickle
 import random
 import time
 import os
+from collections import Counter
 from absl import app, flags
 from tqdm import tqdm
 from graphwave.graphwave import *
@@ -17,6 +18,7 @@ import numpy as np
 from cogdl.data import Graph
 import torch
 from torch_geometric.data import Data
+from data_processing.image_media import CascadeImages, encode_image_slots
 
 FLAGS = flags.FLAGS
 flags.DEFINE_integer('cg_emb_dim', 80, 'dim')
@@ -29,15 +31,6 @@ flags.DEFINE_string('data', 'data/Twitter/', 'Dataset path.')
 
 num_cas = 0
 max_photos = 0
-
-
-def get_all_filenames(path):
-    # Reading missing media must not create directories. Stable order defines
-    # which image occupies each feature/mask slot across preprocessing runs.
-    if not os.path.isdir(path):
-        return []
-    return sorted(os.path.join(root, name)
-                  for root, _, names in os.walk(path) for name in names)
 
 
 def get_cascades_num(filepath):
@@ -84,7 +77,8 @@ def get_global_index_and_embedding(gg):
 
 
 def get_max_photo_and_global_graph_and_label(filepath, seed):
-    max_photos = 0
+    max_photos = 1
+    image_stats = Counter()
 
     root_photo_num = 0
     retweet_photo_num = 0
@@ -107,6 +101,9 @@ def get_max_photo_and_global_graph_and_label(filepath, seed):
                 continue
 
 
+        images = CascadeImages(filepath, key, all_events, FLAGS.observation_time, FLAGS.max_seq)
+        max_photos = max(max_photos, images.max_slots)
+        image_stats.update(images.stats)
         label = 0
         for i in range(len(all_events)):
             event = all_events[i]
@@ -116,12 +113,9 @@ def get_max_photo_and_global_graph_and_label(filepath, seed):
                 gg.add_node(root_user_id)
 
                 if event[4]:
-                    photo_list = get_all_filenames(filepath + f'photos/{key}/')
-                    if photo_list:
+                    photo_list = images.for_event(i)
+                    if any(path is not None for path in photo_list):
                         root_photo_num += 1
-                    if photo_list:
-                        if len(photo_list) > max_photos:
-                            max_photos = len(photo_list)
                 continue
 
 
@@ -138,12 +132,9 @@ def get_max_photo_and_global_graph_and_label(filepath, seed):
 
 
             if photo:
-                photo_list = get_all_filenames(filepath + f'photos/{tweet_id}/')
-                if photo_list:
+                photo_list = images.for_event(i)
+                if any(path is not None for path in photo_list):
                     retweet_photo_num += 1
-                if photo_list:
-                    if len(photo_list) > max_photos:
-                        max_photos = len(photo_list)
 
 
         cascades_id_dataset_split[all_events[0][0]] = [cascade_id, label]
@@ -164,6 +155,7 @@ def get_max_photo_and_global_graph_and_label(filepath, seed):
             cascades_id_dataset_split[tweet_id].append('test')
         i += 1
 
+    print(f'Observed image selection: {dict(image_stats)}; max_photos={max_photos}')
     print("generate global graph")
     gg_emb, id2row = get_global_index_and_embedding(gg)
     print("generated")
@@ -212,12 +204,13 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
 
 
     model_image = CLIPModel.from_pretrained("openai/clip-vit-base-patch32")
+    model_image.eval()
     processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
 
     def get_image_embedding(image_path):
-        image = Image.open(image_path)
-        inputs = processor(images=image, return_tensors="pt")
-        image_features = model_image.get_image_features(**inputs)
+        with Image.open(image_path) as image, torch.no_grad():
+            inputs = processor(images=image.convert('RGB'), return_tensors="pt")
+            image_features = model_image.get_image_features(**inputs)
         # Transformers 4 returns a Tensor; newer versions wrap the projected
         # image features in BaseModelOutputWithPooling.pooler_output.
         if not torch.is_tensor(image_features):
@@ -227,6 +220,7 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
         image_embedding = image_features.detach().cpu().numpy()
         return image_embedding
 
+    image_stats = Counter()
     for key in tqdm(all_cascades):
 
         all_events = all_cascades[key]
@@ -240,6 +234,9 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
                 continue
 
 
+        images = CascadeImages(filepath, key, all_events, FLAGS.observation_time, FLAGS.max_seq)
+        image_stats.update(images.stats)
+        image_embeddings = {}
         cascade_temp_global_data = list()
         cascade_temp_local_data = list()
         cascade_temp_time_data = list()
@@ -290,10 +287,8 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
                 cascade_temp_text_data.append(temp_text_embedding)
 
                 if event[4]:
-                    photo_list = get_all_filenames(filepath + f'photos/{key}/')
-                    for j in range(len(photo_list)):
-                        photo_embedding = get_image_embedding(photo_list[j])
-                        tweet_image_data[j] = photo_embedding
+                    tweet_image_data = encode_image_slots(
+                        images.for_event(i), max_photos, get_image_embedding, image_embeddings)
 
 
                 cascade_temp_image_data.append(tweet_image_data)
@@ -339,10 +334,8 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
 
 
             if photo:
-                photo_list = get_all_filenames(filepath + f'photos/{tweet_id}/')
-                for j in range(len(photo_list)):
-                    photo_embedding = get_image_embedding(photo_list[j])
-                    tweet_image_data[j] = photo_embedding
+                tweet_image_data = encode_image_slots(
+                    images.for_event(i), max_photos, get_image_embedding, image_embeddings)
 
 
             cascade_temp_image_data.append(tweet_image_data)
@@ -401,6 +394,7 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
         mask_image_data.append(mask_tweet)
 
     print(f"len:{datasplit}:  {len(cascade_global_data)}")
+    print(f'Observed image selection ({datasplit}): {dict(image_stats)}')
 
     with open(FLAGS.data + f"{datasplit}_t{FLAGS.observation_time}_s{FLAGS.max_seq}.pkl", 'wb') as f:
         pickle.dump((cascade_global_data, cascade_local_data, cascade_pyG_data, cascade_time_data, cascade_user_data,
@@ -411,12 +405,13 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
 def main(argv):
     time_start = time.time()
     print(FLAGS.data)
-    if os.path.exists(FLAGS.data + f"global_{FLAGS.observation_time}.pkl"):
-        with open(FLAGS.data + f"global_{FLAGS.observation_time}.pkl", mode="rb") as fr:
-            gg_emb, id2row, cascades_id_dataset_split, max_photos = pickle.load(fr)
-    else:
-        gg_emb, id2row, cascades_id_dataset_split, max_photos = \
-            get_max_photo_and_global_graph_and_label(FLAGS.data, seed=0)
+    outputs = [f'global_{FLAGS.observation_time}.pkl'] + [
+        f'{split}_t{FLAGS.observation_time}_s{FLAGS.max_seq}.pkl' for split in ('train', 'valid', 'test')]
+    existing = [name for name in outputs if os.path.exists(os.path.join(FLAGS.data, name))]
+    if existing:
+        raise FileExistsError(f'Use a fresh dataset directory for the new image layout; existing caches: {existing}')
+    gg_emb, id2row, cascades_id_dataset_split, max_photos = \
+        get_max_photo_and_global_graph_and_label(FLAGS.data, seed=0)
 
     print(max_photos)
     print('Processing time: {:.2f}s'.format(time.time() - time_start))

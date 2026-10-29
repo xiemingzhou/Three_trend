@@ -1,0 +1,238 @@
+"""Hand image associations, historical invariance and real cache-writer flow."""
+import ast
+from collections import Counter
+from contextlib import redirect_stdout
+import io
+import os
+from pathlib import Path
+import pickle
+import shutil
+import subprocess
+from types import SimpleNamespace
+import tempfile
+import unittest
+
+import numpy as np
+
+from data_processing.image_media import CascadeImages, encode_image_slots, indexed_files
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = '4ac782f'
+
+
+def root(urls=('A',)):
+    return ['100', '1', 0, '', list(urls), []]
+
+
+def repost(tid='101', uid='2', seconds=100, urls=('A',)):
+    return ['100', '1', tid, uid, seconds, '', list(urls), []]
+
+
+def function_from(tree, name):
+    return next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+
+
+class ImageMediaTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_root = (ROOT / 'outputs').resolve()
+        self.temp_root.mkdir(exist_ok=True)
+        self.folder = Path(tempfile.mkdtemp(prefix='image_media_test_', dir=self.temp_root)).resolve()
+
+    def tearDown(self):
+        self.assertEqual(self.folder.parent, self.temp_root)
+        shutil.rmtree(self.folder)
+
+    def image(self, relative, value=b'image'):
+        path = self.folder / 'photos' / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(value)
+        return path
+
+    def plan(self, events, max_seq=100):
+        return CascadeImages(self.folder, '100', events, 10800, max_seq)
+
+    def test_same_url_uses_one_observed_file_and_one_encoding(self):
+        a = self.image('100/1/0.jpg', b'root')
+        self.image('100/2/0.jpg', b'redundant-download')
+        plan = self.plan([root(), repost()])
+        self.assertEqual(plan.slots, {0: [a], 1: [a]})
+        calls, cache = [], {}
+        def encode(path):
+            calls.append(path)
+            return np.full((1, 512), 7, dtype=np.float32)
+        first = encode_image_slots(plan.for_event(0), 1, encode, cache)
+        second = encode_image_slots(plan.for_event(1), 1, encode, cache)
+        self.assertEqual(calls, [a])
+        self.assertIs(first[0], second[0])
+        self.assertEqual(plan.stats['unique_image_files'], 1)
+        self.assertEqual(plan.stats['reused_slots'], 1)
+
+    def test_nonroot_and_partially_shared_urls_preserve_own_order(self):
+        a = self.image('100/1/0.jpg')
+        b = self.image('100/2/1.png', b'other')
+        plan = self.plan([root(), repost(urls=('A', 'B'))])
+        self.assertEqual(plan.for_event(1), [a, b])
+        self.assertEqual(plan.max_slots, 2)
+
+    def test_missing_slots_do_not_shift_later_image_or_mask(self):
+        b = self.image('100/1/1.jpg')
+        plan = self.plan([root(('A', 'B'))])
+        self.assertEqual(plan.for_event(0), [None, b])
+        encoded = encode_image_slots(plan.for_event(0), 2, lambda p: np.ones((1, 512)), {})
+        self.assertEqual(encoded[0], [])
+        self.assertEqual(encoded[1].shape, (1, 512))
+        self.assertEqual(plan.stats['missing_slots'], 1)
+
+    def test_future_events_and_files_cannot_supply_observed_images(self):
+        before = self.plan([root()])
+        self.image('100/2/0.jpg')
+        after = self.plan([root(), repost(seconds=10801)])
+        self.assertEqual(before.slots, after.slots)
+        self.assertEqual(after.for_event(0), [None])
+        self.assertEqual(after.for_event(1), [])
+
+    def test_cutoff_included_truncated_event_cannot_supply_images(self):
+        b = self.image('100/2/0.jpg')
+        self.image('100/3/0.jpg')
+        plan = self.plan([root(), repost(seconds=10800), repost('102', '3', 20, ('B',))], max_seq=2)
+        self.assertEqual(plan.slots, {0: [b], 1: [b]})
+        self.assertEqual(plan.for_event(2), [])
+
+    def test_missing_root_can_reuse_same_url_from_observed_event(self):
+        a = self.image('100/2/0.jpg')
+        plan = self.plan([root(), repost()])
+        self.assertEqual(plan.slots, {0: [a], 1: [a]})
+        self.assertEqual(plan.stats['missing_slots'], 0)
+
+    def test_conflicting_user_directory_is_not_guessed(self):
+        a = self.image('100/1/0.jpg')
+        self.image('100/2/0.jpg', b'ambiguous-A-or-B')
+        plan = self.plan([root(), repost(), repost('102', '2', 200, ('B',))])
+        self.assertEqual(plan.slots, {0: [a], 1: [a], 2: [None]})
+        self.assertEqual(plan.stats['multi_media_observed_users'], 1)
+
+    def test_no_cross_cascade_or_recursive_image_search(self):
+        self.image('200/1/0.jpg')
+        self.image('100/1/nested/0.jpg')
+        plan = self.plan([root()])
+        self.assertEqual(plan.for_event(0), [None])
+
+    def test_flat_samples_and_numeric_image_order_remain_usable(self):
+        a = self.image('100/0.jpg')
+        b = self.image('101/0.jpg')
+        plan = self.plan([root(), repost(urls=('B',))])
+        self.assertEqual(plan.slots, {0: [a], 1: [b]})
+        paths = [self.image(f'300/{i}.jpg') for i in range(12)]
+        self.assertEqual(indexed_files(self.folder/'photos/300', 12), paths)
+
+    def test_duplicate_filename_index_and_empty_media(self):
+        self.image('100/1/0.jpg')
+        self.image('100/1/0.png')
+        self.image('100/1/1.txt')
+        self.assertEqual(self.plan([root()]).for_event(0), [None])
+        empty = self.plan([root(())])
+        self.assertEqual(empty.for_event(0), [])
+        self.assertEqual(empty.max_slots, 1)
+        self.assertEqual(encode_image_slots([], 1, lambda p: self.fail('unexpected encoding'), {}), [[]])
+        with self.assertRaises(ValueError):
+            encode_image_slots([None, None], 1, lambda p: None, {})
+
+    def test_actual_writer_keeps_cache_schema_masks_and_observed_graph(self):
+        tree = ast.parse((ROOT/'gen_emb.py').read_text(encoding='utf-8-sig'))
+        fn = function_from(tree, 'write_all_cascades')
+        # Substitute only pretrained encoder backends; execute the actual event
+        # loop, image resolver/cache, masks, labels, times and pickle writer.
+        fn.body = [node for node in fn.body if not (
+            isinstance(node, ast.FunctionDef) and node.name in ('get_text_embedding', 'get_image_embedding')
+            or isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in
+                ('tokenizer', 'model_text', 'model_image', 'processor') for t in node.targets)
+            or isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Attribute) and isinstance(node.value.func.value, ast.Name)
+                and node.value.func.value.id == 'model_image')]
+        events = [root(), repost(), repost('102', '3', 200, ('B', 'missing')),
+                  repost('103', '4', 20000, ('future',))]
+        a = self.image('100/1/0.jpg')
+        b = self.image('100/3/0.jpg')
+        self.image('100/4/0.jpg')
+        users = {str(i): [(False, 10, 2), i] for i in range(1, 5)}
+        with (self.folder/'datasets.pkl').open('wb') as handle:
+            pickle.dump(({'100': events}, {u: 0 for u in users}, users), handle)
+        calls = []
+        def encode(path):
+            calls.append(path)
+            return np.full((1, 512), 11 if path == a else 22, dtype=np.float32)
+        class Graph:
+            def add_node(self, node): pass
+            def add_weighted_edges_from(self, edges): pass
+        namespace = {'pickle': pickle, 'np': np, 'Counter': Counter, 'CascadeImages': CascadeImages,
+                     'encode_image_slots': encode_image_slots, 'get_image_embedding': encode,
+                     'get_text_embedding': lambda text: np.ones((1, 768)),
+                     'nx': SimpleNamespace(Graph=Graph), 'tqdm': lambda x: x,
+                     'torch': SimpleNamespace(tensor=lambda x, dtype=None: np.asarray(x), long=np.int64),
+                     'Data': lambda **kw: SimpleNamespace(**kw),
+                     'graphwave_alg': lambda *a, **kw: (np.zeros((len(kw['nodes_index']), 40)), None, None),
+                     'FLAGS': SimpleNamespace(data=str(self.folder)+os.sep, observation_time=10800,
+                                              max_seq=100, cg_emb_dim=80, num_s=2)}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), 'actual_writer', 'exec'), namespace)
+        with redirect_stdout(io.StringIO()):
+            namespace['write_all_cascades'](str(self.folder)+os.sep, np.zeros((4, 40)),
+                                            {i: i-1 for i in range(1, 5)}, {'100': [0, 1, 'train']}, 2, 'train')
+        with (self.folder/'train_t10800_s100.pkl').open('rb') as handle:
+            payload = pickle.load(handle)
+        self.assertEqual(len(payload), 12)
+        self.assertEqual(payload[3], [[0, 100/10800, 200/10800]])
+        self.assertEqual(payload[8], [1])
+        self.assertEqual(payload[9:11], (2, 4))
+        self.assertEqual(payload[11], [[[1, 0], [1, 0], [1, 0]]])
+        self.assertEqual(np.asarray(payload[6]).shape, (1, 3, 2, 1, 512))
+        np.testing.assert_array_equal(payload[6][0][0][0], np.full((1, 512), 11))
+        np.testing.assert_array_equal(payload[6][0][1][0], np.full((1, 512), 11))
+        np.testing.assert_array_equal(payload[6][0][2][0], np.full((1, 512), 22))
+        self.assertEqual(calls, [a, b])
+        np.testing.assert_array_equal(payload[2][0].edge_index, [[0, 0], [1, 2]])
+
+
+class PreprocessingBoundaryTests(unittest.TestCase):
+    def test_graph_user_text_time_label_and_split_calculations_unchanged(self):
+        previous = ast.parse(subprocess.check_output(
+            ['git', '-c', f'safe.directory={ROOT.as_posix()}', 'show', f'{BASE}:gen_emb.py'],
+            cwd=ROOT).decode('utf-8-sig'))
+        current = ast.parse((ROOT/'gen_emb.py').read_text(encoding='utf-8-sig'))
+        for name in ('get_cascades_num', 'get_global_index_and_embedding'):
+            self.assertEqual(ast.dump(function_from(previous, name)), ast.dump(function_from(current, name)))
+        important = {'label', 'gg', 'cascade_id', 'cascades_tweet_ids', 'cascades_id_dataset_split',
+                     'cascade_temp_global_data', 'cascade_temp_local_data', 'cascade_temp_time_data',
+                     'cascade_temp_user_data', 'cascade_temp_text_data', 'cascade_g', 'cascade_edge_list',
+                     'cascade_temp_pyG_data', 'cascade_tweet_id', 'user_str_to_cascade_tweet_id',
+                     'cascade_id_data', 'cascade_label_data', 'root_user_info', 'user_info', 'user_type'}
+        def core(fn):
+            return [ast.dump(n) for n in ast.walk(fn) if isinstance(n, (ast.Assign, ast.AugAssign, ast.Expr, ast.Return))
+                    and important.intersection(t.id for t in ast.walk(n) if isinstance(t, ast.Name))]
+        for name in ('get_max_photo_and_global_graph_and_label', 'write_all_cascades'):
+            self.assertEqual(core(function_from(previous, name)), core(function_from(current, name)))
+        self.assertFalse(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                             and n.func.id == 'get_all_filenames' for n in ast.walk(current)))
+
+    def test_main_refuses_old_caches_before_preprocessing(self):
+        tree = ast.parse((ROOT/'gen_emb.py').read_text(encoding='utf-8-sig'))
+        # Use an isolated existing-cache directory; no model dependencies/load.
+        temp_root = (ROOT/'outputs').resolve()
+        temp_root.mkdir(exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix='image_cache_guard_', dir=temp_root)).resolve()
+        try:
+            (folder/'global_10800.pkl').write_bytes(b'old-cache')
+            namespace = {'time': SimpleNamespace(time=lambda: 0), 'os': os,
+                         'FLAGS': SimpleNamespace(data=str(folder)+os.sep, observation_time=10800, max_seq=100),
+                         'get_max_photo_and_global_graph_and_label': lambda *a, **kw: self.fail('old cache was reused')}
+            exec(compile(ast.Module(body=[function_from(tree, 'main')], type_ignores=[]), 'cache_guard', 'exec'), namespace)
+            with redirect_stdout(io.StringIO()), self.assertRaises(FileExistsError):
+                namespace['main']([])
+            self.assertEqual((folder/'global_10800.pkl').read_bytes(), b'old-cache')
+        finally:
+            self.assertEqual(folder.parent, temp_root)
+            shutil.rmtree(folder)
+
+
+if __name__ == '__main__':
+    unittest.main()

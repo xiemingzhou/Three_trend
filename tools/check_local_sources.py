@@ -23,7 +23,7 @@ for path in sorted(source.rglob('*.py')):
     target = root / rel
     if target.is_file() and '__pycache__' not in rel.parts and path.read_bytes() != target.read_bytes():
         changed.append(rel.as_posix())
-assert changed == ['model/spatiotemporal.py'], changed
+assert changed == ['gen_emb.py', 'model/spatiotemporal.py'], changed
 
 
 def tree(path):
