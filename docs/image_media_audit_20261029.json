@@ -1,0 +1,182 @@
+{
+  "status": "AUDIT_FINISHED",
+  "task_training": false,
+  "input_files_modified": false,
+  "source": {
+    "path": "/mnt/share/personal_workspace/xiaoweixi/MMCas/data/Twitter/datasets.pkl",
+    "bytes": 975065341,
+    "sha256": "33e78c813b98b6cf5297b077d0aaaef77e8f3b7b720f8a7bcda7df5dfcffedfb"
+  },
+  "photos": "/mnt/share/personal_workspace/xiaoweixi/MMCas/data/Twitter/photos",
+  "config": {
+    "observation_seconds": 10800.0,
+    "max_seq": 100,
+    "hash_cascades": 20,
+    "hash_files": 200,
+    "verify_images": 20,
+    "seed": 0
+  },
+  "directory_id_intersection": {
+    "raw_cascades": 7205,
+    "photo_cascade_directories": 17874,
+    "matching_cascade_directories": 3362
+  },
+  "url_comparison": {
+    "all_reposts": {
+      "events": 229521,
+      "exact_root_url_list": 91212,
+      "empty_media": 137808,
+      "root_has_no_declared_media": 287,
+      "no_exact_root_url_overlap": 214
+    },
+    "observed_reposts": {
+      "events": 80624,
+      "exact_root_url_list": 27606,
+      "empty_media": 52801,
+      "root_has_no_declared_media": 139,
+      "no_exact_root_url_overlap": 78
+    },
+    "graph_reposts": {
+      "events": 73466,
+      "exact_root_url_list": 24500,
+      "empty_media": 48775,
+      "root_has_no_declared_media": 121,
+      "no_exact_root_url_overlap": 70
+    }
+  },
+  "coverage_and_ambiguity": {
+    "cascades": 7205,
+    "roots_with_declared_media": 3195,
+    "graph_media_cascades": 3283,
+    "photo_user_directories": 94786,
+    "photo_user_directories_absent_from_raw_events": 0,
+    "photo_user_directories_with_multiple_events": 102,
+    "photo_user_directories_with_distinct_media_lists": 17,
+    "photo_user_directories_only_future": 63810,
+    "photo_user_directories_crossing_cutoff": 48,
+    "graph_events_declaring_media": 27886,
+    "graph_media_events_with_files": 21032,
+    "graph_media_events_file_count_matches_url_count": 20995,
+    "graph_media_directories_numbering_checked": 21029,
+    "graph_media_directories_zero_based_contiguous": 21029,
+    "graph_media_events_without_files": 6854,
+    "graph_media_events_with_multi_event_user": 37
+  },
+  "graph_media_event_nonempty_directory_ratio": 0.7542135838772144,
+  "hash_sample": {
+    "selected_cascade_ids": [
+      "1398165408331427843",
+      "1392358818076528642",
+      "1397131495618359298",
+      "1391158831879700481",
+      "1392900525012754434",
+      "1392689958356410369",
+      "1391770432739610625",
+      "1397484618257948674",
+      "1389185038583943173",
+      "1390722506852605952",
+      "1391129127835639817",
+      "1396353670330081280",
+      "1389974700164489216",
+      "1390636825585221642",
+      "1389806575691485184",
+      "1399188986283888640",
+      "1398608784013078531",
+      "1395265760168087556",
+      "1395439605680205824",
+      "1388999063111028736"
+    ],
+    "distinct_file_paths_attempted": 200,
+    "counters": {
+      "cascades_without_complete_unique_root_reference": 19,
+      "decode_ok": 20,
+      "cascades_with_complete_unique_root_reference": 1,
+      "byte_identical_to_root_file": 199,
+      "only_future/byte_identical_to_root_file": 190,
+      "only_observed/byte_identical_to_root_file": 9
+    },
+    "decoder_available": true,
+    "decode_attempts": 20,
+    "examples": [
+      {
+        "path": "1389974700164489216/1013733319022768128/0.jpg",
+        "relation": "byte_identical_to_root_file",
+        "event_count_for_user": 1,
+        "time_scope": "only_future",
+        "all_event_url_lists_equal_root": true
+      },
+      {
+        "path": "1389974700164489216/1019234391023710208/0.jpg",
+        "relation": "byte_identical_to_root_file",
+        "event_count_for_user": 1,
+        "time_scope": "only_future",
+        "all_event_url_lists_equal_root": true
+      },
+      {
+        "path": "1389974700164489216/1020357649274044417/0.jpg",
+        "relation": "byte_identical_to_root_file",
+        "event_count_for_user": 1,
+        "time_scope": "only_future",
+        "all_event_url_lists_equal_root": true
+      },
+      {
+        "path": "1389974700164489216/1021538570287235073/0.jpg",
+        "relation": "byte_identical_to_root_file",
+        "event_count_for_user": 1,
+        "time_scope": "only_future",
+        "all_event_url_lists_equal_root": true
+      },
+      {
+        "path": "1389974700164489216/1023021468249030656/0.jpg",
+        "relation": "byte_identical_to_root_file",
+        "event_count_for_user": 1,
+        "time_scope": "only_future",
+        "all_event_url_lists_equal_root": true
+      },
+      {
+        "path": "1389974700164489216/1027460955989405696/0.jpg",
+        "relation": "byte_identical_to_root_file",
+        "event_count_for_user": 1,
+        "time_scope": "only_future",
+        "all_event_url_lists_equal_root": true
+      },
+      {
+        "path": "1389974700164489216/1037345075313827841/0.jpg",
+        "relation": "byte_identical_to_root_file",
+        "event_count_for_user": 1,
+        "time_scope": "only_future",
+        "all_event_url_lists_equal_root": true
+      },
+      {
+        "path": "1389974700164489216/1043503489568071680/0.jpg",
+        "relation": "byte_identical_to_root_file",
+        "event_count_for_user": 1,
+        "time_scope": "only_future",
+        "all_event_url_lists_equal_root": true
+      },
+      {
+        "path": "1389974700164489216/1045357330089488384/0.jpg",
+        "relation": "byte_identical_to_root_file",
+        "event_count_for_user": 1,
+        "time_scope": "only_future",
+        "all_event_url_lists_equal_root": true
+      },
+      {
+        "path": "1389974700164489216/1047163988339912704/0.jpg",
+        "relation": "byte_identical_to_root_file",
+        "event_count_for_user": 1,
+        "time_scope": "only_future",
+        "all_event_url_lists_equal_root": true
+      }
+    ]
+  },
+  "issues_first_10": [],
+  "seconds": 2352.05066934973,
+  "limits": [
+    "URL comparison uses exact stored strings; different URL/file bytes do not prove newly uploaded content.",
+    "URL and eligible observation-directory statistics cover all raw cascades; file hashes/decoding are budgeted samples.",
+    "Numbering/count agreement does not establish URL-to-index order; a downloader manifest is still needed.",
+    "Only a unique root event with matching file count is used as a root-folder byte reference; content attribution is not certified.",
+    "This is an audit, not acceptance of the dataset, preprocessing, image availability protocol, or model performance."
+  ]
+}
