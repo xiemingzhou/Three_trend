@@ -13,7 +13,6 @@ from transformers import BertTokenizer, BertModel
 import torch
 from PIL import Image
 from transformers import AutoTokenizer, AutoModel
-import cv2
 import numpy as np
 from cogdl.data import Graph
 import torch
