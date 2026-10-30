@@ -1,5 +1,4 @@
 """Ablation provenance and masked-image isolation; no model downloads."""
-import copy
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -68,8 +67,10 @@ class MaskedImageIsolationTests(unittest.TestCase):
                       cascade_pyG_data=[Data(edge_index=torch.tensor([[0], [1]]))],
                       t0=torch.tensor([0.]), t1=torch.tensor([1.]))
         first = model.encode_graph(**inputs)
+        # encode_graph writes non-leaf event features into Data.x. Recreate
+        # the raw edge-only graph instead of deepcopying its autograd history.
         changed = {**inputs, 'cascade_image_data': images.detach() * 100 + 100,
-                   'cascade_pyG_data': copy.deepcopy(inputs['cascade_pyG_data'])}
+                   'cascade_pyG_data': [Data(edge_index=inputs['cascade_pyG_data'][0].edge_index.clone())]}
         second = model.encode_graph(**changed)
         for key in ('graph_z', 'spatial_events'):
             torch.testing.assert_close(first[key], second[key], atol=0, rtol=0)
