@@ -20,6 +20,8 @@
 
 ## 历史记录（以下按原阶段保留）
 
+2026-10-30来源补充：原MMCas的`MMCas.forward`已将两级GNN事件表示与全局结构、文本/图片、用户特征拼接后传给时间模块；本项目保留该接线，替换时间模块为ConCat。因此GNN→ConCat是本项目组合适配，不能声称是ConCat原论文验证的两级图设计。当前A版无图模式只改变图片预处理与模式身份检查，不改模型计算/参数/门控/损失；来源、维度与权重解释见[无图Twitter说明](twitter_no_images.md)。
+
 Local MMCas-AAAI sources, no Git metadata. Copyright headers retained; license file not found, status unconfirmed.
 
 ①③ graph/event computations unchanged (AST check). ② adds masked mean after cg_back, including root. Original temporal source unchanged. ⑦ retains standalone MultiTrendHead lines 70-92 projections/log1p integral/gated sum; both two-way ablation and three-way encoder now exist. Original forward prediction retained as historical baseline. ⑩ deterministic head is now extracted; no task loss/labels or ⑪ total/cumsum are added. README describes current project; original requirements are historical inventory, not an install instruction.

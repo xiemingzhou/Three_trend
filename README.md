@@ -22,6 +22,8 @@
 
 ## 任务与数据
 
+2026-10-30当前数据路线：继续使用A版24639条Twitter，保留GNN、显式关闭图片；A与B版7205条级联ID交集为0，现有图库与A也无交集。新增`gen_emb.py --image_mode=disabled`，不读取图库或加载CLIP，保留事件/文本/用户/图结构；运行记录区分图片模式。源码来源、输入权重边界和服务器分步命令见[无图Twitter说明](docs/twitter_no_images.md)。此处记录实现与用户决定，完整A预处理和训练尚未执行。
+
 - 在根帖后3小时发起预测，popularity表示`(3小时,24小时]`内新增转发事件数，排除根帖。
 - 未来K=7，每箱3小时，内部边界归前箱；Tp=根帖后24小时。观测粉丝L=6、每箱30分钟，与未来网格分别配置。
 - ODE学习全程累计数量的`log2(1+N(t))`，从根帖时间0积分；读出包含To至Tp的8个网格点，不含初始0点。最终popularity仍是未来新增量，来自独立标量预测器。
@@ -38,6 +40,7 @@
 | 真实缓存验收、正式训练及恢复 | [训练说明](docs/training_runbook.md) |
 | 七步提交与证据边界 | [进度与证据](docs/progress_and_validation.md) |
 | Twitter级联/用户图片目录、URL复用与重新提取 | [图片说明](docs/image_media_inspection.md#图片emb接入2026-10-29用户授权后) |
+| 当前A版Twitter无图路线、GNN→ConCat来源和权重说明 | [无图Twitter说明](docs/twitter_no_images.md) |
 | 复用来源、必要适配及历史SHA | [移植记录](docs/migration_manifest.md) |
 | K=7真实未来标签 | [标签说明](docs/future_labels_runbook.md) |
 | 粉丝事件分箱与TCN | [粉丝说明](docs/follower_runbook.md) |
