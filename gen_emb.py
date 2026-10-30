@@ -12,13 +12,14 @@ import pickle
 from transformers import BertTokenizer, BertModel
 import torch
 from PIL import Image
-from transformers import CLIPProcessor, CLIPModel, AutoTokenizer, AutoModel
+from transformers import AutoTokenizer, AutoModel
 import cv2
 import numpy as np
 from cogdl.data import Graph
 import torch
 from torch_geometric.data import Data
 from data_processing.image_media import CascadeImages, encode_image_slots
+from data_processing.image_preprocessing import start_image_preprocessing, finish_image_preprocessing, IMAGE_METADATA
 
 FLAGS = flags.FLAGS
 flags.DEFINE_integer('cg_emb_dim', 80, 'dim')
@@ -27,6 +28,8 @@ flags.DEFINE_integer('num_s', 2, 'Number of s for spectral graph wavelets.')
 flags.DEFINE_integer('observation_time', 10800, 'Observation time.')
 flags.DEFINE_integer('prediction_time', 86400, 'Observation time.')
 flags.DEFINE_string('data', 'data/Twitter/', 'Dataset path.')
+flags.DEFINE_enum('image_mode', 'enabled', ['enabled', 'disabled'],
+                  'disabled keeps GNN/text/users/times but never reads photos or loads CLIP.')
 
 
 num_cas = 0
@@ -101,7 +104,8 @@ def get_max_photo_and_global_graph_and_label(filepath, seed):
                 continue
 
 
-        images = CascadeImages(filepath, key, all_events, FLAGS.observation_time, FLAGS.max_seq)
+        images = CascadeImages(filepath, key, all_events, FLAGS.observation_time, FLAGS.max_seq,
+                               use_images=FLAGS.image_mode == 'enabled')
         max_photos = max(max_photos, images.max_slots)
         image_stats.update(images.stats)
         label = 0
@@ -169,6 +173,26 @@ def get_max_photo_and_global_graph_and_label(filepath, seed):
     return gg_emb, id2row, cascades_id_dataset_split, max_photos
 
 
+def load_clip_image_encoder():
+    # Disabled-image preprocessing must not load/download CLIP weights.
+    from transformers import CLIPProcessor, CLIPModel
+    model_image = CLIPModel.from_pretrained("openai/clip-vit-base-patch32")
+    model_image.eval()
+    processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
+
+    def get_image_embedding(image_path):
+        with Image.open(image_path) as image, torch.no_grad():
+            inputs = processor(images=image.convert('RGB'), return_tensors="pt")
+            image_features = model_image.get_image_features(**inputs)
+        if not torch.is_tensor(image_features):
+            image_features = image_features.pooler_output
+        assert tuple(image_features.shape) == (1, 512), image_features.shape
+        assert torch.isfinite(image_features).all(), "Non-finite CLIP image features"
+        return image_features.detach().cpu().numpy()
+
+    return get_image_embedding
+
+
 def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_photos, datasplit):
 
     cascade_global_data = list()
@@ -203,22 +227,7 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
         return text_embedding
 
 
-    model_image = CLIPModel.from_pretrained("openai/clip-vit-base-patch32")
-    model_image.eval()
-    processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
-
-    def get_image_embedding(image_path):
-        with Image.open(image_path) as image, torch.no_grad():
-            inputs = processor(images=image.convert('RGB'), return_tensors="pt")
-            image_features = model_image.get_image_features(**inputs)
-        # Transformers 4 returns a Tensor; newer versions wrap the projected
-        # image features in BaseModelOutputWithPooling.pooler_output.
-        if not torch.is_tensor(image_features):
-            image_features = image_features.pooler_output
-        assert tuple(image_features.shape) == (1, 512), image_features.shape
-        assert torch.isfinite(image_features).all(), "Non-finite CLIP image features"
-        image_embedding = image_features.detach().cpu().numpy()
-        return image_embedding
+    get_image_embedding = load_clip_image_encoder() if FLAGS.image_mode == 'enabled' else None
 
     image_stats = Counter()
     for key in tqdm(all_cascades):
@@ -234,7 +243,8 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
                 continue
 
 
-        images = CascadeImages(filepath, key, all_events, FLAGS.observation_time, FLAGS.max_seq)
+        images = CascadeImages(filepath, key, all_events, FLAGS.observation_time, FLAGS.max_seq,
+                               use_images=FLAGS.image_mode == 'enabled')
         image_stats.update(images.stats)
         image_embeddings = {}
         cascade_temp_global_data = list()
@@ -405,11 +415,14 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
 def main(argv):
     time_start = time.time()
     print(FLAGS.data)
-    outputs = [f'global_{FLAGS.observation_time}.pkl'] + [
+    outputs = [IMAGE_METADATA, f'global_{FLAGS.observation_time}.pkl'] + [
         f'{split}_t{FLAGS.observation_time}_s{FLAGS.max_seq}.pkl' for split in ('train', 'valid', 'test')]
     existing = [name for name in outputs if os.path.exists(os.path.join(FLAGS.data, name))]
     if existing:
         raise FileExistsError(f'Use a fresh dataset directory for the new image layout; existing caches: {existing}')
+    image_record = start_image_preprocessing(FLAGS.data, FLAGS.image_mode,
+        FLAGS.observation_time, FLAGS.prediction_time, FLAGS.max_seq)
+    print(f'Image mode: {FLAGS.image_mode}; metadata: {IMAGE_METADATA}')
     gg_emb, id2row, cascades_id_dataset_split, max_photos = \
         get_max_photo_and_global_graph_and_label(FLAGS.data, seed=0)
 
@@ -421,6 +434,7 @@ def main(argv):
     write_all_cascades(FLAGS.data, gg_emb, id2row, cascades_id_dataset_split, max_photos, datasplit='train')
     print('Start writing val set into file.')
     write_all_cascades(FLAGS.data, gg_emb, id2row, cascades_id_dataset_split, max_photos, datasplit='valid')
+    finish_image_preprocessing(FLAGS.data, image_record)
     print('Processing time: {:.2f}s'.format(time.time() - time_start))
 
 

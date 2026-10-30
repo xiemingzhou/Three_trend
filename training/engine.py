@@ -31,6 +31,9 @@ def dataset(args, task, split):
     observed = FollowerCascadeData(SimpleNamespace(data=args.graph_data), args.follower_cache,
                                   args.global_cache, split=split,
                                   observation_time=f'{task["observation_seconds"]:g}', seq_len=args.max_seq)
+    if (getattr(args, 'image_mode', None) == 'disabled'
+            and any(mask.any().item() for mask in observed.base.mask_image_data)):
+        raise ValueError('Disabled-image run contains active image slots in graph cache')
     result = FutureTargetData(observed, args.target_cache, expected_config=task)
     if not len(result):
         raise ValueError(f'Empty {split} dataset')

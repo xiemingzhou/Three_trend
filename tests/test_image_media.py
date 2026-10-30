@@ -1,7 +1,7 @@
 """Hand image associations, historical invariance and real cache-writer flow."""
 import ast
 from collections import Counter
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import io
 import os
 from pathlib import Path
@@ -11,10 +11,12 @@ import subprocess
 from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from data_processing.image_media import CascadeImages, encode_image_slots, indexed_files
+from data_processing.image_preprocessing import IMAGE_METADATA
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,7 +140,7 @@ class ImageMediaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode_image_slots([None, None], 1, lambda p: None, {})
 
-    def test_actual_writer_keeps_cache_schema_masks_and_observed_graph(self):
+    def write_fixture(self, image_mode):
         tree = ast.parse((ROOT/'gen_emb.py').read_text(encoding='utf-8-sig'))
         fn = function_from(tree, 'write_all_cascades')
         # Substitute only pretrained encoder backends; execute the actual event
@@ -162,24 +164,37 @@ class ImageMediaTests(unittest.TestCase):
         def encode(path):
             calls.append(path)
             return np.full((1, 512), 11 if path == a else 22, dtype=np.float32)
+        def load_encoder():
+            if image_mode == 'disabled':
+                self.fail('disabled mode loaded CLIP')
+            return encode
         class Graph:
             def add_node(self, node): pass
             def add_weighted_edges_from(self, edges): pass
         namespace = {'pickle': pickle, 'np': np, 'Counter': Counter, 'CascadeImages': CascadeImages,
-                     'encode_image_slots': encode_image_slots, 'get_image_embedding': encode,
+                     'encode_image_slots': encode_image_slots, 'load_clip_image_encoder': load_encoder,
                      'get_text_embedding': lambda text: np.ones((1, 768)),
                      'nx': SimpleNamespace(Graph=Graph), 'tqdm': lambda x: x,
                      'torch': SimpleNamespace(tensor=lambda x, dtype=None: np.asarray(x), long=np.int64),
                      'Data': lambda **kw: SimpleNamespace(**kw),
                      'graphwave_alg': lambda *a, **kw: (np.zeros((len(kw['nodes_index']), 40)), None, None),
                      'FLAGS': SimpleNamespace(data=str(self.folder)+os.sep, observation_time=10800,
-                                              max_seq=100, cg_emb_dim=80, num_s=2)}
+                                              max_seq=100, cg_emb_dim=80, num_s=2, image_mode=image_mode)}
         exec(compile(ast.Module(body=[fn], type_ignores=[]), 'actual_writer', 'exec'), namespace)
-        with redirect_stdout(io.StringIO()):
+        no_photos = (patch.object(Path, 'iterdir', side_effect=AssertionError('photos were scanned'))
+                     if image_mode == 'disabled' else nullcontext())
+        with redirect_stdout(io.StringIO()), no_photos:
             namespace['write_all_cascades'](str(self.folder)+os.sep, np.zeros((4, 40)),
-                                            {i: i-1 for i in range(1, 5)}, {'100': [0, 1, 'train']}, 2, 'train')
+                                            {i: i-1 for i in range(1, 5)}, {'100': [0, 1, 'train']},
+                                            1 if image_mode == 'disabled' else 2, 'train')
         with (self.folder/'train_t10800_s100.pkl').open('rb') as handle:
             payload = pickle.load(handle)
+        return payload, calls
+
+    def test_actual_writer_keeps_cache_schema_masks_and_observed_graph(self):
+        payload, calls = self.write_fixture('enabled')
+        a = self.folder/'photos/100/1/0.jpg'
+        b = self.folder/'photos/100/3/0.jpg'
         self.assertEqual(len(payload), 12)
         self.assertEqual(payload[3], [[0, 100/10800, 200/10800]])
         self.assertEqual(payload[8], [1])
@@ -191,6 +206,27 @@ class ImageMediaTests(unittest.TestCase):
         np.testing.assert_array_equal(payload[6][0][2][0], np.full((1, 512), 22))
         self.assertEqual(calls, [a, b])
         np.testing.assert_array_equal(payload[2][0].edge_index, [[0, 0], [1, 2]])
+
+    def test_disabled_writer_skips_files_and_clip_preserves_real_events(self):
+        payload, calls = self.write_fixture('disabled')
+        self.assertEqual(calls, [])
+        self.assertEqual(len(payload), 12)
+        self.assertEqual(payload[3], [[0, 100/10800, 200/10800]])
+        self.assertEqual(payload[8], [1])
+        self.assertEqual(payload[9:11], (1, 4))
+        self.assertEqual(payload[11], [[[0], [0], [0]]])
+        np.testing.assert_array_equal(payload[6], np.zeros((1, 3, 1, 1, 512)))
+        np.testing.assert_array_equal(payload[2][0].edge_index, [[0, 0], [1, 2]])
+
+    def test_disabled_plan_never_probes_even_existing_photos(self):
+        self.image('100/1/0.jpg')
+        with patch.object(Path, 'iterdir', side_effect=AssertionError('photos were scanned')):
+            plan = CascadeImages(self.folder, '100', [root(), repost()], 10800, 100,
+                                 use_images=False)
+        self.assertEqual(plan.slots, {0: [], 1: []})
+        self.assertEqual(plan.max_slots, 1)
+        self.assertEqual(plan.stats['disabled_declared_slots'], 2)
+        self.assertEqual(plan.stats['missing_slots'], 0)
 
 
 class PreprocessingBoundaryTests(unittest.TestCase):
@@ -222,7 +258,7 @@ class PreprocessingBoundaryTests(unittest.TestCase):
         folder = Path(tempfile.mkdtemp(prefix='image_cache_guard_', dir=temp_root)).resolve()
         try:
             (folder/'global_10800.pkl').write_bytes(b'old-cache')
-            namespace = {'time': SimpleNamespace(time=lambda: 0), 'os': os,
+            namespace = {'time': SimpleNamespace(time=lambda: 0), 'os': os, 'IMAGE_METADATA': IMAGE_METADATA,
                          'FLAGS': SimpleNamespace(data=str(folder)+os.sep, observation_time=10800, max_seq=100),
                          'get_max_photo_and_global_graph_and_label': lambda *a, **kw: self.fail('old cache was reused')}
             exec(compile(ast.Module(body=[function_from(tree, 'main')], type_ignores=[]), 'cache_guard', 'exec'), namespace)

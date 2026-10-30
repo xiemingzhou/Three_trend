@@ -29,10 +29,12 @@ class CascadeImages:
     future and truncated events are never providers. No recursive directory
     traversal, cross-cascade search, or unconditional root-image substitution.
     """
-    def __init__(self, data_dir, cascade_id, events, observation_seconds, max_seq):
+    def __init__(self, data_dir, cascade_id, events, observation_seconds, max_seq, *, use_images=True):
         if (not math.isfinite(observation_seconds) or observation_seconds <= 0
                 or isinstance(max_seq, bool) or not isinstance(max_seq, int) or max_seq < 1):
             raise ValueError('Require positive observation_seconds and integer max_seq')
+        if not isinstance(use_images, bool):
+            raise ValueError('use_images must be a boolean')
         photos = Path(data_dir) / 'photos'
         cid = str(cascade_id)
         if not events or len(events[0]) != 6 or str(events[0][0]) != cid:
@@ -54,6 +56,14 @@ class CascadeImages:
             if any(not str(value).isdecimal() for value in (tid, uid)):
                 raise ValueError('Expected decimal tweet/user IDs')
             rows.append((position, str(tid), str(uid), tuple(urls)))
+        if not use_images:
+            # An explicit ablation, not failed downloads. Do not touch photos,
+            # retain every event, and keep just one compatibility padding slot.
+            self.slots = {position: [] for position, _, _, _ in rows}
+            self.max_slots = 1
+            self.stats = Counter(eligible_events=len(rows), images_disabled=1,
+                                 disabled_declared_slots=sum(len(r[3]) for r in rows))
+            return
         signatures = defaultdict(set)
         for _, _, uid, urls in rows:
             signatures[uid].add(urls)

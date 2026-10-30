@@ -12,6 +12,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from data_processing.future_labels import FutureLabelIndex, file_source
+from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
 from training.config import ObjectiveWeights, model_config
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
                               train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
@@ -56,11 +57,15 @@ def main():
     with args.target_cache.open('rb') as handle:
         index = FutureLabelIndex(pickle.load(handle))
     task = index.config
+    image_record = read_image_preprocessing(Path('data') / args.graph_data, index.source, task, args.max_seq)
+    args.image_mode = image_record['image_mode'] if image_record else 'unrecorded'
     train_ds, valid_ds = dataset(args, task, 'train'), dataset(args, task, 'valid')
     # Hashes are provenance only; test targets/metrics are not used for selection.
     identity = {'raw_sha256': index.source['sha256'], 'raw_bytes': index.source['bytes'],
                 'target_config_sha256': index.payload['config_sha256']}
     paths = {'target': args.target_cache, 'follower': args.follower_cache, 'global': args.global_cache}
+    if image_record is not None:
+        paths['image_preprocessing'] = Path('data') / args.graph_data / IMAGE_METADATA
     for split in ('train', 'valid', 'test'):
         paths['graph_' + split] = Path('data') / args.graph_data / f'{split}_t{task["observation_seconds"]:g}_s{args.max_seq}.pkl'
     for key, path in paths.items():
@@ -108,6 +113,7 @@ def main():
                 'objective_weights': weights.to_dict(), 'commit': commit,
                 'resume': str(args.resume) if args.resume else None, 'device': str(device),
                 'torch': torch.__version__, 'tpp_enabled': False,
+                'image_mode': args.image_mode, 'image_preprocessing': image_record,
                 'popularity_target': 'reposts in (To,Tp]', 'training_prediction_source': 'posterior',
                 'evaluation_prediction_source': 'prior', 'evaluation_samples': 1,
                 'train_cascades': len(train_ds), 'valid_cascades': len(valid_ds)}
