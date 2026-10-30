@@ -52,10 +52,11 @@ class MaskedImageIsolationTests(unittest.TestCase):
     def test_masked_pixels_cannot_change_graph_or_concat_input_and_have_zero_gradient(self):
         import torch
         from torch_geometric.data import Data
-        from model.gnn.gcn import SuperGAT
-        from model.spatiotemporal import MMCas
+        from model.trends import build_upper_encoder
         torch.manual_seed(43)
-        model = MMCas(torch.nn.Identity(), SuperGAT(40, 40, 2), SuperGAT(40, 40, 2), 40, 10).eval()
+        # Use the production constructor: MMCas also requires the temporal
+        # module's hdim at initialization, even for a graph-only check.
+        model = build_upper_encoder(graph_heads=2).backbone.eval()
         images = torch.randn(1, 2, 3, 512, requires_grad=True)
         inputs = dict(cascade_local_data=torch.randn(1, 2, 40),
                       cascade_global_data=torch.randn(1, 2, 40), mask=torch.ones(1, 2, dtype=torch.bool),
