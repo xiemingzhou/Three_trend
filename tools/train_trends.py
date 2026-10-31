@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from data_processing.future_labels import FutureLabelIndex, file_source
 from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
+from model.cumulative_ode import CumulativeODEError
+from training.ode_diagnostics import save_ode_failure
 from training.config import ObjectiveWeights, model_config
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
                               train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
@@ -43,10 +45,11 @@ def main():
     parser.add_argument('--output', type=Path, help='New output directory; existing directories are refused')
     parser.add_argument('--resume', type=Path, help='Resume last.pth at epoch boundary in its original output directory')
     parser.add_argument('--skip-test', action='store_true', help='Train/val only; no final test metrics')
+    parser.add_argument('--log-every', type=int, default=25, help='Training progress interval in batches; 0 disables')
     for name, value in ObjectiveWeights().to_dict().items():
         parser.add_argument('--' + name.replace('_', '-'), type=float, default=value)
     args = parser.parse_args()
-    if (min(args.epochs, args.batch_size, args.max_seq, args.patience) < 1
+    if (min(args.epochs, args.batch_size, args.max_seq, args.patience) < 1 or args.log_every < 0
             or args.seed < 0 or not math.isfinite(args.lr) or args.lr <= 0
             or not math.isfinite(args.weight_decay) or args.weight_decay < 0
             or not math.isfinite(args.clip_norm) or args.clip_norm <= 0):
@@ -114,6 +117,7 @@ def main():
                 'resume': str(args.resume) if args.resume else None, 'device': str(device),
                 'torch': torch.__version__, 'tpp_enabled': False,
                 'image_mode': args.image_mode, 'image_preprocessing': image_record,
+                'log_every': args.log_every,
                 'popularity_target': 'reposts in (To,Tp]', 'training_prediction_source': 'posterior',
                 'evaluation_prediction_source': 'prior', 'evaluation_samples': 1,
                 'train_cascades': len(train_ds), 'valid_cascades': len(valid_ds)}
@@ -124,12 +128,26 @@ def main():
         started = time.perf_counter()
         model.train()
         running, seen, steps = {}, 0, 0
-        for batch in train_batches:
-            terms, grad_norm = train_step(model, args.route, batch, optimizer, device, weights, args.clip_norm)
+        for step, batch in enumerate(train_batches, 1):
+            try:
+                terms, grad_norm = train_step(model, args.route, batch, optimizer, device, weights, args.clip_norm)
+            except CumulativeODEError as error:
+                print(f'ODE_FAILURE epoch={epoch} step={step}: {error}', flush=True)
+                try:
+                    report_path, snapshot_path = save_ode_failure(error, output, epoch=epoch, step=step,
+                        raw_cascade_ids=batch['raw_cascade_ids'])
+                    print(f'ODE diagnostic: {report_path}; isolated replay: {snapshot_path}', flush=True)
+                except Exception as save_error:
+                    print(f'Could not persist ODE diagnostic: {save_error}', flush=True)
+                raise
             b = len(batch['raw_cascade_ids'])
             for name, value in terms.items():
                 running[name] = running.get(name, 0.) + value * b
             seen, steps = seen + b, steps + 1
+            if args.log_every and (step == 1 or step % args.log_every == 0 or step == len(train_batches)):
+                print(f'TRAIN epoch={epoch} step={step}/{len(train_batches)} '
+                      f'samples={seen}/{len(train_ds)} elapsed={time.perf_counter()-started:.1f}s '
+                      f'objective={terms["objective"]:.6g}', flush=True)
         validation, _ = evaluate(model, args.route, valid_batches, device, args.seed)
         improved = validation['pop'] < best_pop
         if improved:

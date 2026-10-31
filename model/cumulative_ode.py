@@ -13,6 +13,48 @@ from torchdiffeq import odeint_adjoint
 from data_processing.future_labels import cumulative_time_grid
 
 
+class CumulativeODEError(FloatingPointError):
+    """Reject an invalid solve, retaining just enough state for isolated replay."""
+    def __init__(self, diagnostics, snapshot):
+        self.diagnostics = diagnostics
+        self.snapshot = snapshot
+        super().__init__(
+            'Cumulative ODE trajectory is nonfinite or decreases: '
+            f'latent_nonfinite={diagnostics["latent_nonfinite"]}, '
+            f'log_count_nonfinite={diagnostics["log_count_nonfinite"]}, '
+            f'min_delta={diagnostics["min_finite_delta"]}, '
+            f'decreasing_intervals={diagnostics["decreasing_intervals"]}; '
+            'threshold=-1e-6 (unchanged)')
+
+
+def trajectory_diagnostics(latent, log_count, times):
+    """Bounded, JSON-safe failure details; do not repair any solver output."""
+    delta = log_count[1:] - log_count[:-1]
+    finite = delta[torch.isfinite(delta)]
+    finite_count = log_count[torch.isfinite(log_count)]
+    locations = (delta < -1e-6).nonzero()[:8].detach().cpu().tolist()
+    examples = []
+    for interval, sample, channel in locations:
+        examples.append({'sample_index': sample, 'interval': interval,
+                         'time_left': times[interval].item(), 'time_right': times[interval + 1].item(),
+                         'left': log_count[interval, sample, channel].item(),
+                         'right': log_count[interval + 1, sample, channel].item()})
+    # Nonfinite endpoints can occur in an otherwise negative difference too.
+    for example in examples:
+        for key, value in example.items():
+            if isinstance(value, float) and not math.isfinite(value):
+                example[key] = None
+    return {'latent_nonfinite': int((~torch.isfinite(latent)).sum().item()),
+            'log_count_nonfinite': int((~torch.isfinite(log_count)).sum().item()),
+            'latent_nonfinite_indices': (~torch.isfinite(latent)).nonzero()[:8].detach().cpu().tolist(),
+            'log_count_nonfinite_indices': (~torch.isfinite(log_count)).nonzero()[:8].detach().cpu().tolist(),
+            'finite_log_count_min': finite_count.min().item() if finite_count.numel() else None,
+            'finite_log_count_max': finite_count.max().item() if finite_count.numel() else None,
+            'min_finite_delta': finite.min().item() if finite.numel() else None,
+            'decreasing_intervals': int((delta < -1e-6).sum().item()),
+            'monotonicity_tolerance': 1e-6, 'examples': examples}
+
+
 def cumulative_log_targets(observed_reposts, future_bin_counts, *, reference):
     """Detached log2 cumulative targets [B,K+1], including the observed To base.
 
@@ -68,6 +110,15 @@ def integrate_cumulative_trend(ode_func, initial_latent, *, future_edges,
         times, method='dopri5', atol=atol, rtol=rtol)
     if (not torch.isfinite(latent).all() or not torch.isfinite(log_count).all()
             or (log_count[1:] - log_count[:-1] < -1e-6).any()):
-        raise FloatingPointError('Cumulative ODE trajectory is nonfinite or decreases')
+        diagnostics = trajectory_diagnostics(latent, log_count, times)
+        diagnostics['initial_latent_absmax'] = initial_latent.abs().max().item()
+        snapshot = {'schema': 'cumulative_ode_failure_v1',
+                    'ode_class': type(ode_func).__name__,
+                    'state_dict': {k: v.detach().cpu().clone() for k, v in ode_func.state_dict().items()},
+                    'initial_latent': initial_latent.detach().cpu().clone(),
+                    'future_edges': list(future_edges), 'observation_fraction': observation_fraction,
+                    'rtol': rtol, 'atol': atol, 'dtype': str(initial_latent.dtype),
+                    'device': str(initial_latent.device), 'diagnostics': diagnostics}
+        raise CumulativeODEError(diagnostics, snapshot)
     return {'log_cumulative': log_count[1:, :, 0].transpose(0, 1),
             'latent_trajectory': latent[1:].transpose(0, 1)}

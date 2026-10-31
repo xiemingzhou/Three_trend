@@ -1,7 +1,13 @@
 """Literal source-grid checks locally; analytic ODE/target checks need torch."""
 import importlib.util
 import math
+import io
+import json
+from pathlib import Path
+from contextlib import redirect_stdout
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from data_processing.future_labels import cumulative_time_grid, make_config
 
@@ -107,6 +113,79 @@ class CumulativeODETests(unittest.TestCase):
         expected = (.55*math.sqrt(2/math.pi)*times).expand(2, -1)
         torch.testing.assert_close(result['log_cumulative'], expected, atol=1e-9, rtol=1e-9)
         torch.testing.assert_close(result['latent_trajectory'], z0[:, None].expand(2, 8, 4), atol=1e-9, rtol=1e-9)
+
+    def failure_fixture(self, kind='decrease'):
+        import torch
+        from model.variational import FutureODEFunc
+        dynamics = FutureODEFunc(4)
+        z0 = torch.ones(2, 4)
+        latent = torch.ones(9, 2, 4)
+        count = torch.arange(9, dtype=torch.float32).reshape(9, 1, 1).expand(9, 2, 1).clone()
+        if kind == 'decrease':
+            count[4, 1, 0] = count[3, 1, 0] - .001
+        elif kind == 'latent_nan':
+            latent[3, 0, 0] = float('nan')
+        elif kind == 'count_inf':
+            count[8, 0, 0] = float('inf')
+        return dynamics, z0, latent, count
+
+    def test_failure_separates_nonfinite_and_decreasing_states_without_repair(self):
+        from model.cumulative_ode import CumulativeODEError, integrate_cumulative_trend
+        for kind in ('decrease', 'latent_nan', 'count_inf'):
+            dynamics, z0, latent, count = self.failure_fixture(kind)
+            with patch('model.cumulative_ode.odeint_adjoint', return_value=(latent, count)):
+                with self.assertRaises(CumulativeODEError) as caught:
+                    integrate_cumulative_trend(dynamics, z0, future_edges=[i/7 for i in range(1, 8)],
+                                               observation_fraction=1/8)
+            error = caught.exception
+            self.assertIsInstance(error, FloatingPointError)
+            json.dumps(error.diagnostics, allow_nan=False)
+            self.assertEqual(error.diagnostics['latent_nonfinite'], int(kind == 'latent_nan'))
+            self.assertEqual(error.diagnostics['log_count_nonfinite'], int(kind == 'count_inf'))
+            self.assertEqual(error.diagnostics['decreasing_intervals'], int(kind == 'decrease'))
+            self.assertEqual(error.snapshot['rtol'], 1e-3)
+            self.assertEqual(error.snapshot['atol'], 1e-4)
+            if kind == 'decrease':
+                self.assertEqual(error.diagnostics['examples'][0]['sample_index'], 1)
+                self.assertLess(error.diagnostics['min_finite_delta'], -1e-6)
+
+    def test_failure_snapshot_is_isolated_loadable_and_replay_is_bounded(self):
+        import torch
+        from model.cumulative_ode import CumulativeODEError, integrate_cumulative_trend
+        from training.ode_diagnostics import save_ode_failure
+        from tools.inspect_ode_failure import main
+        dynamics, z0, latent, count = self.failure_fixture()
+        with patch('model.cumulative_ode.odeint_adjoint', return_value=(latent, count)):
+            with self.assertRaises(CumulativeODEError) as caught:
+                integrate_cumulative_trend(dynamics, z0, future_edges=[i/7 for i in range(1, 8)],
+                                           observation_fraction=1/8)
+        root = (Path(__file__).resolve().parents[1]/'outputs').resolve()
+        root.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='ode_failure_test_', dir=root) as folder:
+            self.assertEqual(Path(folder).resolve().parent, root)
+            report_path, snapshot_path = save_ode_failure(caught.exception, folder, epoch=3, step=4,
+                                                          raw_cascade_ids=['a', 'b'])
+            report = json.loads(report_path.read_text(encoding='utf-8'))
+            self.assertEqual((report['epoch'], report['step']), (3, 4))
+            self.assertFalse(report['resumable_checkpoint'])
+            saved = torch.load(snapshot_path, map_location='cpu', weights_only=True)
+            z0.zero_()
+            self.assertEqual(saved['initial_latent'].sum().item(), 8.)
+            self.assertTrue(all(not value.requires_grad for value in saved['state_dict'].values()))
+            def solve(func, initial, times, **kwargs):
+                states = initial[0].expand(len(times), *initial[0].shape).clone()
+                trajectory = times.reshape(-1, 1, 1).expand(-1, len(z0), 1).clone()
+                if kwargs['atol'] == 1e-4:
+                    trajectory[4, 1, 0] = trajectory[3, 1, 0] - .001
+                return states, trajectory
+            output = io.StringIO()
+            with patch('sys.argv', ['inspect_ode_failure', '--snapshot', str(snapshot_path), '--device', 'cpu']), \
+                    patch('model.cumulative_ode.odeint_adjoint', side_effect=solve) as solver, redirect_stdout(output):
+                main()
+            replay = json.loads(output.getvalue())
+            self.assertEqual(solver.call_count, 3)
+            self.assertFalse(replay['task_training'])
+            self.assertEqual([case['status'] for case in replay['cases']], ['REJECTED', 'VALID', 'VALID'])
 
 
 if __name__ == '__main__':
