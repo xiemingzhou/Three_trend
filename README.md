@@ -41,6 +41,7 @@
 | 七步提交与证据边界 | [进度与证据](docs/progress_and_validation.md) |
 | Twitter级联/用户图片目录、URL复用与重新提取 | [图片说明](docs/image_media_inspection.md#图片emb接入2026-10-29用户授权后) |
 | 当前A版Twitter无图路线、GNN→ConCat来源和权重说明 | [无图Twitter说明](docs/twitter_no_images.md) |
+| A版前三轮训练记录、未来ODE异常及隔离复现 | [ODE异常定位](docs/ode_failure_20261031.md) |
 | 复用来源、必要适配及历史SHA | [移植记录](docs/migration_manifest.md) |
 | K=7真实未来标签 | [标签说明](docs/future_labels_runbook.md) |
 | 粉丝事件分箱与TCN | [粉丝说明](docs/follower_runbook.md) |
