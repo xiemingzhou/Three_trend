@@ -2,6 +2,8 @@
 
 定位实现提交：`7085d03`。这是诊断补丁，不是已经确认根因后的数值修复。
 
+2026-10-31最新进展：用户已回传同一故障PT的三组前向对照，原float32容差精确复现故障，收紧容差的float32和高精度参考均通过。下方“根因待数值对照”的文字保留为当时状态；当前采用本页末尾的精度调整及重新运行步骤。单次快照通过不等于长期训练或反向检查已通过。
+
 ## 用户回传的事实
 
 2026-10-31用户粘贴三行训练历史及异常栈，未直接读取服务器文件或检查点。数据对应当前A版无图路线，每轮270次训练更新，验证3696条。
@@ -81,3 +83,46 @@ python -B -u tools/inspect_ode_failure.py \
 ## 验证状态
 
 本地全套88项：63项通过、25项因缺少神经依赖跳过，新增两项诊断数值/快照检查也尚未本地执行。来源/语法检查通过，77份Python文件解析；原MMCas图编码AST、ConCat字节及VNOIP网络构造保持原样。隔离工具`--help`通过。本轮没有读取真实检查点或运行服务器复现，因此根因和修复方案仍待失败数值对照，不宣称ODE已修复。
+
+## 同一快照的数值对照与此次调整
+
+用户回传的PT对照来自`ode_failure_epoch3_step160_a583c960.pt`，torch=2.7.1+cu128、cuda:0。原容差下的故障精确复现，隐状态和累计状态非有限计数均为0；批内sample_index=19，即级联`1534901786540130306`，从根帖0到3小时的累计log值变为-0.0021432293578982353。
+
+| 对照 | dtype | rtol / atol | 全批最小采样增量 | 结果 |
+|---|---|---|---:|---|
+| 原精度 | float32 | 1e-3 / 1e-4 | -0.00214322936 | REJECTED |
+| 收紧容差 | float32 | 1e-5 / 1e-7 | 0.00710892957 | VALID |
+| 高精度参考 | float64 | 1e-7 / 1e-9 | 0.00711047256 | VALID |
+
+收紧容差的float32在全部输出点上相对高精度参考最大绝对差为3.420738935666634e-5。本报告来自用户粘贴的对照JSON，未声称本地直接读取或运行服务器PT。该结果强烈支持此故障受数值求解精度影响；不把全批最小值冒充该级联在新精度下的具体值，也不扩大为所有批次已稳定。
+
+原VNOIP快照`tools/reference_vnoip.py`在训练后验、训练先验及预测三处显式使用dopri5、rtol=1e-3、atol=1e-4；本项目原容差确实继承该源码，而非误用库默认值。原源码没有当前累计轨迹的非有限/单调性保护，故“不报同样错误”不能证明原输出严格单调。原增长率含phi/(1-Phi+1e-6)，本项目使用此前已记录的稳定尾部计算，两者不声称逐浮点值完全相同。
+
+本次用户授权基于上述对照调整未来累计ODE：
+
+- 默认改为float32下rtol=1e-5、atol=1e-7，覆盖底层积分、标量head、完整model和生产构造器。训练入口可用`--future-ode-rtol`及`--future-ode-atol`显式配置；仅调整未来ODE，不改ConCat观测ODE。
+- 模型结构、速率公式、后验/先验机制、损失系数及批次保持原样。该精度变化会影响数值求解和梯度，不声称与旧数值结果逐位相同；耗时变化需实测。
+- 启动日志/run_config/report记录model_config中的rtol/atol和model_dtype；checkpoint按实际head配置记录精度，不会只记录工厂默认值。
+- 未记录精度的历史正式v2 checkpoint按旧rtol=1e-3、atol=1e-4解释。严格resume要求精度一致，因此新默认精度拒绝直接续训旧检查点；旧精度可用显式旧参数重现。新精度使用新运行目录，保留旧best/last和缓存，不混用旧精度的best验证分数。
+- `--check-backward`让隔离工具对每个有效前向结果检查初态及ODE参数的有限梯度，无优化器更新。明确区分FINITE、NONFINITE、MISSING_GRADIENT、ERROR及轨迹无效时不运行反向，不把“前向VALID”当作反向已通过。
+- 单调性阈值仍为1e-6，NaN/Inf和轨迹保护仍保留。若新精度仍触发有限小幅回退，再依据降幅、频率和高精度重算结果评估告警/重算/终止策略；本次不提前关闭保护，不截平轨迹或跳过坏batch。
+
+服务器先运行相关回归检查及实际快照反向对照：
+
+```bash
+cd /mnt/share/personal_space/xiemingzhou/projects/Three_trend
+git pull --ff-only
+conda activate /home/xiemingzhou/.conda/envs/xmz_concat
+python -B -m unittest discover -s tests -p 'test_training_config.py' -v
+python -B -m unittest discover -s tests -p 'test_cumulative_ode.py' -v
+python -B -m unittest discover -s tests -p 'test_popularity_training.py' -v
+python -B -u tools/inspect_ode_failure.py \
+  --snapshot outputs/twitter_A_no_images_bs64_20261030_181704/ode_failure_epoch3_step160_a583c960.pt \
+  --check-backward
+```
+
+原容差original仍REJECTED是工具有意保留的基线复现；重点要求tighter为VALID且backward.status为FINITE。float64只是对照，正式训练仍为float32。服务器神经测试不能有skip；若反向ERROR或NONFINITE，先回传结果，不直接开始长训练。
+
+用户当前目标是恢复包含图片的完整框架训练，而非图片收益消融。有图预处理成功后，沿用现有完整训练命令并显式加入`--future-ode-rtol 1e-5 --future-ode-atol 1e-7`，使用新输出目录，不传旧`--resume`。现有同源raw/图/粉丝/K=7标签缓存可复用，不因未来ODE精度变化重做预处理。有图缓存应位于`data/twitter_A_images/`，与旧无图缓存分开；完整有图训练是否完成仍以服务器回传为准。
+
+本次修改本地全套91项：65项通过，26项因缺少神经依赖跳过；新默认精度反向测试、真实快照反向及长期训练均待服务器。77份Python语法及来源对照通过，隔离工具help通过；保留既有GraphWave Python-2例外及ResourceWarning。不能把此前的前向对照或本地纯配置检查写成反向/完整训练已通过。

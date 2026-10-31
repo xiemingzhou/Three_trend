@@ -1,5 +1,7 @@
 # Three_trend
 
+2026-10-31：A版图片已下载，用户决定恢复包含图片的完整框架，按`data/twitter_A_images/`独立生成有图缓存并训练；旧无图产物保留。未来累计ODE的失败快照在收紧容差后前向通过，当前默认改为float32、rtol=1e-5、atol=1e-7，精度纳入运行/检查点配置，单调性保护保留；实际反向与长期训练仍待服务器验证，详见[精度调整与重跑](docs/ode_failure_20261031.md#同一快照的数值对照与此次调整)。下方2026-10-30无图路线为前一阶段，不再作为当前有图运行目标。
+
 基于MMCas两级图编码、ConCat观测时间模块和粉丝TCN，融合三类观测表示，再由变分ODE与来源预测器直接预测一个popularity。正式入口为[tools/train_trends.py](tools/train_trends.py)，原MMCas的[train.py](train.py)保留为基线入口。
 
 2026-10-23：组会修订的七步迁移已完成。源码`05b89ac`在服务器CPU上通过真实缓存集成验收：原38条样例按27/6/5划分，训练累计2轮、恢复续训、验证选best、单次先验测试均完成。本次第7步只同步文档和回传记录；[原始结果JSON](docs/scalar_framework_validation_20261023.json)保留被验收的源码版本。
