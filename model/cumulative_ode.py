@@ -89,7 +89,7 @@ def cumulative_log_targets(observed_reposts, future_bin_counts, *, reference):
 
 
 def integrate_cumulative_trend(ode_func, initial_latent, *, future_edges,
-                               observation_fraction, rtol=1e-3, atol=1e-4):
+                               observation_fraction, rtol=1e-5, atol=1e-7):
     """Shared ODE solve with a sampled latent [B,H] and root quantity zero.
 
     Returns log_cumulative[B,K+1] and latent_trajectory[B,K+1,H]. Both start

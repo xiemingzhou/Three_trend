@@ -15,7 +15,8 @@ from data_processing.future_labels import FutureLabelIndex, file_source
 from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
 from model.cumulative_ode import CumulativeODEError
 from training.ode_diagnostics import save_ode_failure
-from training.config import ObjectiveWeights, model_config
+from training.config import (ObjectiveWeights, model_config, normalize_model_config,
+                             DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL)
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
                               train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
 
@@ -46,6 +47,8 @@ def main():
     parser.add_argument('--resume', type=Path, help='Resume last.pth at epoch boundary in its original output directory')
     parser.add_argument('--skip-test', action='store_true', help='Train/val only; no final test metrics')
     parser.add_argument('--log-every', type=int, default=25, help='Training progress interval in batches; 0 disables')
+    parser.add_argument('--future-ode-rtol', type=float, default=DEFAULT_FUTURE_ODE_RTOL)
+    parser.add_argument('--future-ode-atol', type=float, default=DEFAULT_FUTURE_ODE_ATOL)
     for name, value in ObjectiveWeights().to_dict().items():
         parser.add_argument('--' + name.replace('_', '-'), type=float, default=value)
     args = parser.parse_args()
@@ -60,6 +63,8 @@ def main():
     with args.target_cache.open('rb') as handle:
         index = FutureLabelIndex(pickle.load(handle))
     task = index.config
+    resolved_model_config = model_config(args.route, task, future_ode_rtol=args.future_ode_rtol,
+                                         future_ode_atol=args.future_ode_atol)
     image_record = read_image_preprocessing(Path('data') / args.graph_data, index.source, task, args.max_seq)
     args.image_mode = image_record['image_mode'] if image_record else 'unrecorded'
     train_ds, valid_ds = dataset(args, task, 'train'), dataset(args, task, 'valid')
@@ -76,16 +81,23 @@ def main():
         identity[key] = {name: source[name] for name in ('sha256', 'bytes')}
     training_config = {name: getattr(args, name) for name in
                        ('batch_size', 'lr', 'weight_decay', 'clip_norm', 'patience', 'seed', 'max_seq')}
-    model = build_model(args.route, task, device)
+    model = build_model(args.route, task, device, future_ode_rtol=args.future_ode_rtol,
+                        future_ode_atol=args.future_ode_atol)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     generator = torch.Generator().manual_seed(args.seed)
     first_epoch, best_epoch, best_pop, stale, history = 0, -1, float('inf'), 0, []
     if args.resume:
         saved = load_training_checkpoint(args.resume, device)
+        saved_model_config = normalize_model_config(saved['model_config'])
+        if saved_model_config != resolved_model_config:
+            raise ValueError(
+                f'Resume model/ODE config differs: saved rtol={saved_model_config["rtol"]}, '
+                f'atol={saved_model_config["atol"]}; requested rtol={args.future_ode_rtol}, '
+                f'atol={args.future_ode_atol}. Changed precision requires a new run/output; '
+                'use the original tolerances only to reproduce the old run exactly.')
         if (saved.get('checkpoint_kind') != 'epoch_training' or saved['route'] != args.route
                 or saved['device'] != str(next(model.parameters()).device)
                 or saved['task_config'] != task or saved['data_identity'] != identity
-                or saved['model_config'] != model_config(args.route, task)
                 or saved['objective_weights'] != weights.to_dict() or saved['training_config'] != training_config):
             raise ValueError('Resume route/task/data/model/optimizer settings differ from checkpoint')
         output = args.resume.resolve().parent
@@ -112,6 +124,8 @@ def main():
     valid_batches = loader(valid_ds, args.batch_size)
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     run_info = {'route': args.route, 'task_config': task, 'source': index.source,
+                'model_config': resolved_model_config,
+                'model_dtype': str(next(model.parameters()).dtype),
                 'data_identity': identity, 'training_config': training_config,
                 'objective_weights': weights.to_dict(), 'commit': commit,
                 'resume': str(args.resume) if args.resume else None, 'device': str(device),
@@ -175,6 +189,7 @@ def main():
     # Final test is evaluated once, only after validation has chosen a model.
     best = load_training_checkpoint(output / 'best.pth', device)
     if (best['route'] != args.route or best['data_identity'] != identity or best['task_config'] != task
+            or normalize_model_config(best['model_config']) != resolved_model_config
             or best['best_epoch'] != best_epoch or best['best_pop'] != best_pop):
         raise ValueError('Best checkpoint metadata differs from the validation selection')
     model.load_state_dict(best['state_dict'], strict=True)

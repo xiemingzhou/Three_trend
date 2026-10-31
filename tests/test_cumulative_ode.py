@@ -136,7 +136,7 @@ class CumulativeODETests(unittest.TestCase):
             with patch('model.cumulative_ode.odeint_adjoint', return_value=(latent, count)):
                 with self.assertRaises(CumulativeODEError) as caught:
                     integrate_cumulative_trend(dynamics, z0, future_edges=[i/7 for i in range(1, 8)],
-                                               observation_fraction=1/8)
+                                               observation_fraction=1/8, rtol=1e-3, atol=1e-4)
             error = caught.exception
             self.assertIsInstance(error, FloatingPointError)
             json.dumps(error.diagnostics, allow_nan=False)
@@ -158,7 +158,7 @@ class CumulativeODETests(unittest.TestCase):
         with patch('model.cumulative_ode.odeint_adjoint', return_value=(latent, count)):
             with self.assertRaises(CumulativeODEError) as caught:
                 integrate_cumulative_trend(dynamics, z0, future_edges=[i/7 for i in range(1, 8)],
-                                           observation_fraction=1/8)
+                                           observation_fraction=1/8, rtol=1e-3, atol=1e-4)
         root = (Path(__file__).resolve().parents[1]/'outputs').resolve()
         root.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='ode_failure_test_', dir=root) as folder:
@@ -186,6 +186,30 @@ class CumulativeODETests(unittest.TestCase):
             self.assertEqual(solver.call_count, 3)
             self.assertFalse(replay['task_training'])
             self.assertEqual([case['status'] for case in replay['cases']], ['REJECTED', 'VALID', 'VALID'])
+            output = io.StringIO()
+            with patch('sys.argv', ['inspect_ode_failure', '--snapshot', str(snapshot_path),
+                                   '--device', 'cpu', '--check-backward']), \
+                    patch('model.cumulative_ode.odeint_adjoint', side_effect=solve), redirect_stdout(output):
+                main()
+            replay = json.loads(output.getvalue())
+            # The mock solver ignores ODE parameters; it must not pass a real gradient check.
+            self.assertEqual(replay['cases'][0]['backward']['status'], 'NOT_RUN_INVALID_TRAJECTORY')
+            self.assertEqual(replay['cases'][1]['backward']['status'], 'MISSING_GRADIENT')
+
+    def test_new_default_float32_solve_and_adjoint_gradients_are_finite(self):
+        import torch
+        from model.cumulative_ode import integrate_cumulative_trend
+        from model.variational import FutureODEFunc
+        torch.manual_seed(43)
+        dynamics = FutureODEFunc(4)
+        initial = torch.randn(2, 4, requires_grad=True)
+        result = integrate_cumulative_trend(dynamics, initial, future_edges=[i/7 for i in range(1, 8)],
+                                            observation_fraction=1/8)
+        self.assertEqual(result['log_cumulative'].dtype, torch.float32)
+        (result['log_cumulative'].square().mean()+result['latent_trajectory'].square().mean()).backward()
+        for value in [initial] + list(dynamics.parameters()):
+            self.assertIsNotNone(value.grad)
+            self.assertTrue(torch.isfinite(value.grad).all())
 
 
 if __name__ == '__main__':

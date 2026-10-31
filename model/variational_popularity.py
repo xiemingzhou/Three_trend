@@ -41,7 +41,7 @@ class VariationalPopularityHead(nn.Module):
     """
     def __init__(self, future_bins, future_edges, observation_fraction,
                  condition_hidden=64, latent_hidden=64, heads=2,
-                 rtol=1e-3, atol=1e-4):
+                 rtol=1e-5, atol=1e-7):
         super().__init__()
         for name, value in (('future_bins', future_bins), ('condition_hidden', condition_hidden),
                             ('latent_hidden', latent_hidden), ('heads', heads)):
@@ -170,7 +170,7 @@ class VariationalPopularityHead(nn.Module):
 class VariationalPopularityModel(nn.Module):
     """Existing upper encoder with a posterior-trained scalar popularity head."""
     def __init__(self, encoder, future_bins, future_edges, observation_fraction,
-                 latent_hidden=64, heads=2, rtol=1e-3, atol=1e-4):
+                 latent_hidden=64, heads=2, rtol=1e-5, atol=1e-7):
         super().__init__()
         self.encoder = encoder
         self.head = VariationalPopularityHead(
@@ -203,7 +203,7 @@ class VariationalPopularityModel(nn.Module):
 
 
 def build_variational_popularity_model(future_bins, future_edges, prediction_seconds, observation_seconds=10800,
-                                       latent_hidden=64, heads=2, rtol=1e-3, atol=1e-4,
+                                       latent_hidden=64, heads=2, rtol=1e-5, atol=1e-7,
                                        include_follower=True, **encoder_options):
     if (not all(math.isfinite(v) for v in (observation_seconds, prediction_seconds))
             or not 0 < observation_seconds < prediction_seconds):

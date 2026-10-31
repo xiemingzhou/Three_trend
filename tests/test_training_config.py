@@ -1,7 +1,7 @@
 """Training configuration contract without neural runtime dependencies."""
 import unittest
 from data_processing.future_labels import make_config
-from training.config import CHECKPOINT_SCHEMA, ObjectiveWeights, model_config
+from training.config import CHECKPOINT_SCHEMA, ObjectiveWeights, model_config, normalize_model_config
 
 
 class TrainingConfigTests(unittest.TestCase):
@@ -27,6 +27,7 @@ class TrainingConfigTests(unittest.TestCase):
         self.assertEqual(variational['future_edges'], task['tau_edges'])
         self.assertEqual(variational['observation_seconds'], 10800)
         self.assertEqual(variational['prediction_seconds'], 86400)
+        self.assertEqual((variational['rtol'], variational['atol']), (1e-5, 1e-7))
         with self.assertRaises(ValueError):
             model_config('deterministic', task)
 
@@ -40,6 +41,22 @@ class TrainingConfigTests(unittest.TestCase):
         self.assertEqual(task, original)
         with self.assertRaises(ValueError):
             model_config('unknown', task)
+
+    def test_legacy_precision_is_explicit_and_different_from_new_default(self):
+        current = model_config('variational', make_config())
+        legacy = {key: value for key, value in current.items() if key not in ('rtol', 'atol')}
+        normalized = normalize_model_config(legacy)
+        self.assertEqual((normalized['rtol'], normalized['atol']), (1e-3, 1e-4))
+        self.assertNotEqual(normalized, current)
+        self.assertNotIn('rtol', legacy)
+        self.assertEqual(normalized, model_config('variational', make_config(),
+                         future_ode_rtol=1e-3, future_ode_atol=1e-4))
+
+    def test_precision_rejects_nonpositive_nonfinite_and_boolean_values(self):
+        for key in ('future_ode_rtol', 'future_ode_atol'):
+            for value in (0., -1., float('nan'), float('inf'), True, '1e-5'):
+                with self.assertRaises(ValueError):
+                    model_config('variational', make_config(), **{key: value})
 
 
 if __name__ == '__main__':

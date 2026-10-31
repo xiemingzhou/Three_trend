@@ -13,7 +13,8 @@ from model.objectives import target_bins_for, task_objective, prediction_terms
 from model.utils.follower_data import FollowerCascadeData
 from model.utils.future_data import FutureTargetData, future_collate_fn
 from model.utils.observed_curve import collate_observed_curves
-from .config import CHECKPOINT_SCHEMA, model_config
+from .config import (CHECKPOINT_SCHEMA, model_config,
+                     DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL)
 from .metrics import mmcas_metrics
 
 
@@ -23,8 +24,10 @@ def seed_all(seed):
     torch.manual_seed(seed)
 
 
-def build_model(route, task, device):
-    return build_variational_popularity_model(**model_config(route, task)).to(device)
+def build_model(route, task, device, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
+                future_ode_atol=DEFAULT_FUTURE_ODE_ATOL):
+    return build_variational_popularity_model(**model_config(route, task,
+        future_ode_rtol=future_ode_rtol, future_ode_atol=future_ode_atol)).to(device)
 
 
 def dataset(args, task, split):
@@ -175,7 +178,9 @@ def restore_rng(state, generator, device):
 def checkpoint_payload(model, optimizer, route, task, source, weights, generator, **metadata):
     device = next(model.parameters()).device
     return {'checkpoint_schema': CHECKPOINT_SCHEMA, 'route': route,
-            'model_config': model_config(route, task), 'task_config': task, 'source': source,
+            'model_config': model_config(route, task, future_ode_rtol=model.head.rtol,
+                                         future_ode_atol=model.head.atol),
+            'task_config': task, 'source': source,
             'objective_weights': weights.to_dict(), 'state_dict': model.state_dict(),
             'optimizer_state_dict': optimizer.state_dict(), 'device': str(device),
             'rng_state': capture_rng(generator, device), **metadata}
