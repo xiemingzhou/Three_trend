@@ -143,6 +143,100 @@ class PopularityTrainingTests(unittest.TestCase):
         torch.testing.assert_close(torch.get_rng_state(), state, atol=0, rtol=0)
         self.assertFalse(torch.equal(together[0], together[1]))
 
+    def test_indexed_noise_preserves_baseline_and_has_independent_stable_draws(self):
+        import hashlib
+        import torch
+        from training.engine import fixed_prior_noise
+        device = torch.device('cpu')
+        legacy = []
+        for cid in ('a', 'b'):
+            digest = hashlib.sha256(f'11:{cid}'.encode('utf-8')).digest()
+            generator = torch.Generator().manual_seed(int.from_bytes(digest[:8], 'big') % (2 ** 63))
+            legacy.append(torch.randn(4, generator=generator))
+        baseline = fixed_prior_noise(['a', 'b'], 4, 11, device)
+        torch.testing.assert_close(baseline, torch.stack(legacy), atol=0, rtol=0)
+        state = torch.get_rng_state()
+        indexed = fixed_prior_noise(['a', 'b'], 4, 11, device, sample_index=1)
+        separate = torch.cat([fixed_prior_noise([cid], 4, 11, device, sample_index=1) for cid in ('a', 'b')])
+        torch.testing.assert_close(indexed, separate, atol=0, rtol=0)
+        torch.testing.assert_close(state, torch.get_rng_state(), atol=0, rtol=0)
+        self.assertFalse(torch.equal(indexed, baseline))
+        self.assertFalse(torch.equal(indexed, fixed_prior_noise(['a', 'b'], 4, 11, device, sample_index=2)))
+        for value in (-1, True, .5):
+            with self.assertRaises(ValueError):
+                fixed_prior_noise(['a'], 4, 11, device, sample_index=value)
+
+    def test_e1_reuses_context_and_odes_without_changing_baseline_or_weights(self):
+        import torch
+        from training.engine import evaluate, prepare_inputs
+        from training.prior_evaluation import predict_prior_strategies
+        model, batch = self.fixture()
+        model.eval()
+        state = {name: value.clone() for name, value in model.state_dict().items()}
+        inputs = prepare_inputs(batch, 'variational', torch.device('cpu'))
+        def reject_posterior(*unused):
+            raise AssertionError('E1 used posterior')
+        hook = model.head.post_distribution.register_forward_hook(reject_posterior)
+        try:
+            with patch.object(model, 'encode_context', wraps=model.encode_context) as encoder, \
+                    patch.object(model.head, '_context', wraps=model.head._context) as context, \
+                    patch.object(model.head, '_solve', wraps=model.head._solve) as solve, \
+                    patch.object(model.head, '_sample', wraps=model.head._sample) as sample:
+                output, _ = predict_prior_strategies(model, inputs, batch['raw_cascade_ids'], 11)
+            self.assertEqual(encoder.call_count, 1)
+            self.assertEqual(context.call_count, 1)
+            self.assertEqual(solve.call_count, 5)  # one mean plus four MC; single reuses MC sample zero
+            self.assertTrue(torch.equal(sample.call_args_list[1].args[1], torch.zeros(2, 4)))
+            metrics, rows = evaluate(model, 'variational', [batch], torch.device('cpu'), 11)
+            torch.testing.assert_close(output['fixed_single'], torch.tensor([r['popularity'] for r in rows]),
+                                       atol=1e-6, rtol=1e-6)
+            mean, _ = predict_prior_strategies(model, inputs, batch['raw_cascade_ids'], 11,
+                                              strategies=('latent_mean',))
+            torch.testing.assert_close(mean['latent_mean'], output['latent_mean'], atol=0, rtol=0)
+            self.assertTrue((output['mc_raw_mean'] + 1e-6 >= output['mc_log_mean']).all())
+            for name, value in state.items():
+                torch.testing.assert_close(model.state_dict()[name], value, atol=0, rtol=0)
+            self.assertTrue(all(parameter.grad is None for parameter in model.parameters()))
+        finally:
+            hook.remove()
+
+    def test_e1_metrics_are_label_independent_inference_and_restore_mode(self):
+        import torch
+        from training.prior_evaluation import evaluate_prior_strategies
+        model, batch = self.fixture()
+        model.train()
+        first, _ = evaluate_prior_strategies(model, 'variational', [batch], torch.device('cpu'), 11, log_every=0)
+        self.assertTrue(model.training)
+        changed = copy.deepcopy(batch)
+        changed['targets'] = self.labels(torch.zeros(2, 7, dtype=torch.int64))
+        second, _ = evaluate_prior_strategies(model, 'variational', [changed], torch.device('cpu'), 11, log_every=0)
+        for name in first:
+            self.assertEqual([r['popularity'] for r in first[name]['predictions']],
+                             [r['popularity'] for r in second[name]['predictions']])
+            self.assertNotEqual(first[name]['metrics']['log2']['msle'], second[name]['metrics']['log2']['msle'])
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            evaluate_prior_strategies(model, 'variational', [batch, batch], torch.device('cpu'), 11,
+                                      strategies=('fixed_single',), log_every=0)
+        self.assertTrue(model.training)
+
+    def test_e1_arithmetic_and_log_averages_share_the_same_draws(self):
+        import torch
+        from training.engine import prepare_inputs
+        from training.prior_evaluation import predict_prior_strategies
+        model, batch = self.fixture()
+        model.eval()
+        inputs = prepare_inputs(batch, 'variational', torch.device('cpu'))
+        # Call order: fixed draw zero, latent mean, fixed draws one through three.
+        draws = [torch.tensor(values) for values in ([0., 8.], [3., 4.], [8., 0.], [0., 8.], [8., 0.])]
+        with patch.object(model.head, '_solve', return_value={'log_cumulative': torch.zeros(2, 8)}) as solve, \
+                patch.object(model.head, 'readout', side_effect=draws):
+            output, _ = predict_prior_strategies(model, inputs, batch['raw_cascade_ids'], 11)
+        self.assertEqual(solve.call_count, 5)
+        torch.testing.assert_close(output['fixed_single'], torch.tensor([0., 8.]))
+        torch.testing.assert_close(output['latent_mean'], torch.tensor([3., 4.]))
+        torch.testing.assert_close(output['mc_raw_mean'], torch.tensor([4., 4.]))
+        torch.testing.assert_close(output['mc_log_mean'], torch.tensor([2., 2.]))
+
     def test_evaluation_is_prior_only_repeatable_and_labels_follow_prediction(self):
         import torch
         from training.engine import evaluate

@@ -106,11 +106,14 @@ def train_step(model, route, batch, optimizer, device, weights, clip_norm=5.):
     return {name: float(value.detach()) for name, value in losses.items()}, float(norm)
 
 
-def fixed_prior_noise(raw_ids, hidden, seed, device, dtype=torch.float32):
-    """One ID-seeded CPU draw per cascade, independent of batch partitions."""
+def fixed_prior_noise(raw_ids, hidden, seed, device, dtype=torch.float32, *, sample_index=0):
+    """ID/sample-seeded draws; index zero preserves the formal v2 baseline."""
+    if isinstance(sample_index, bool) or not isinstance(sample_index, int) or sample_index < 0:
+        raise ValueError('sample_index must be a nonnegative integer')
     draws = []
     for cid in raw_ids:
-        digest = hashlib.sha256(f'{seed}:{cid}'.encode('utf-8')).digest()
+        key = f'{seed}:{cid}' if sample_index == 0 else f'{seed}:{cid}:sample:{sample_index}'
+        digest = hashlib.sha256(key.encode('utf-8')).digest()
         generator = torch.Generator().manual_seed(int.from_bytes(digest[:8], 'big') % (2 ** 63))
         draws.append(torch.randn(hidden, generator=generator, dtype=dtype))
     return torch.stack(draws).to(device)
