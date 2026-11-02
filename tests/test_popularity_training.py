@@ -105,6 +105,13 @@ class PopularityTrainingTests(unittest.TestCase):
         self.assertEqual(actual_model.head.future_bins, 7)
         self.assertEqual(actual_model.head.pred.linear1.in_features, 72)
         self.assertTrue(hasattr(actual_model.encoder.fusion, 'follower'))
+        self.assertEqual(actual_model.encoder.backbone.attribute_graph_direction, 'bidirectional')
+        # Checkpoint the actual setting, even when it differs from the new default.
+        from training.engine import checkpoint_payload
+        actual_model.encoder.backbone.attribute_graph_direction = 'outward'
+        saved = checkpoint_payload(actual_model, torch.optim.AdamW(actual_model.parameters()), 'variational',
+            batch['target_config'], {}, ObjectiveWeights(), torch.Generator().manual_seed(7))
+        self.assertEqual(saved['model_config']['attribute_graph_direction'], 'outward')
         inputs = prepare_inputs(batch, 'variational', torch.device('cpu'))
         self.assertFalse(set(batch['targets']).intersection(inputs))
         self.assertNotIn('cascade_label_data', inputs)

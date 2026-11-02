@@ -16,7 +16,7 @@ from data_processing.image_preprocessing import IMAGE_METADATA, read_image_prepr
 from model.cumulative_ode import CumulativeODEError
 from training.ode_diagnostics import save_ode_failure
 from training.config import (ObjectiveWeights, model_config, normalize_model_config,
-                             DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL)
+                             DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION)
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
                               train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
 
@@ -49,6 +49,8 @@ def main():
     parser.add_argument('--log-every', type=int, default=25, help='Training progress interval in batches; 0 disables')
     parser.add_argument('--future-ode-rtol', type=float, default=DEFAULT_FUTURE_ODE_RTOL)
     parser.add_argument('--future-ode-atol', type=float, default=DEFAULT_FUTURE_ODE_ATOL)
+    parser.add_argument('--attribute-graph-direction', choices=('outward', 'bidirectional'),
+                        default=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION)
     for name, value in ObjectiveWeights().to_dict().items():
         parser.add_argument('--' + name.replace('_', '-'), type=float, default=value)
     args = parser.parse_args()
@@ -64,7 +66,8 @@ def main():
         index = FutureLabelIndex(pickle.load(handle))
     task = index.config
     resolved_model_config = model_config(args.route, task, future_ode_rtol=args.future_ode_rtol,
-                                         future_ode_atol=args.future_ode_atol)
+                                         future_ode_atol=args.future_ode_atol,
+                                         attribute_graph_direction=args.attribute_graph_direction)
     image_record = read_image_preprocessing(Path('data') / args.graph_data, index.source, task, args.max_seq)
     args.image_mode = image_record['image_mode'] if image_record else 'unrecorded'
     train_ds, valid_ds = dataset(args, task, 'train'), dataset(args, task, 'valid')
@@ -82,7 +85,8 @@ def main():
     training_config = {name: getattr(args, name) for name in
                        ('batch_size', 'lr', 'weight_decay', 'clip_norm', 'patience', 'seed', 'max_seq')}
     model = build_model(args.route, task, device, future_ode_rtol=args.future_ode_rtol,
-                        future_ode_atol=args.future_ode_atol)
+                        future_ode_atol=args.future_ode_atol,
+                        attribute_graph_direction=args.attribute_graph_direction)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     generator = torch.Generator().manual_seed(args.seed)
     first_epoch, best_epoch, best_pop, stale, history = 0, -1, float('inf'), 0, []
@@ -91,10 +95,9 @@ def main():
         saved_model_config = normalize_model_config(saved['model_config'])
         if saved_model_config != resolved_model_config:
             raise ValueError(
-                f'Resume model/ODE config differs: saved rtol={saved_model_config["rtol"]}, '
-                f'atol={saved_model_config["atol"]}; requested rtol={args.future_ode_rtol}, '
-                f'atol={args.future_ode_atol}. Changed precision requires a new run/output; '
-                'use the original tolerances only to reproduce the old run exactly.')
+                f'Resume model config differs: saved={saved_model_config}; requested={resolved_model_config}. '
+                'Changed graph direction/precision requires a new run/output; '
+                'use the original settings to reproduce the old run exactly.')
         if (saved.get('checkpoint_kind') != 'epoch_training' or saved['route'] != args.route
                 or saved['device'] != str(next(model.parameters()).device)
                 or saved['task_config'] != task or saved['data_identity'] != identity

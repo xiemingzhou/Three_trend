@@ -80,8 +80,8 @@ class ThreeTrendEncoder(GraphObservedEncoder):
 
 
 def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
-                        fusion_hidden=64, include_follower=False):
-    """Build the upper path with ConCat; defaults match existing sample config."""
+                        fusion_hidden=64, include_follower=False, attribute_graph_direction='bidirectional'):
+    """Build the upper path with ConCat and explicit attribute edge direction."""
     from .spatiotemporal import MMCas
     from .gnn.gcn import SuperGAT
     from .temporal.concat_neural import NeuralPointProcess
@@ -89,6 +89,7 @@ def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
                             hidden_dims=[temporal_hidden], cond=True, style='gru',
                             otreg_strength=0.1)
     backbone = MMCas(temporal, SuperGAT(x_dim, x_dim, graph_heads),
-                     SuperGAT(x_dim, x_dim, graph_heads), x_dim, y_dim)
+                     SuperGAT(x_dim, x_dim, graph_heads), x_dim, y_dim,
+                     attribute_graph_direction=attribute_graph_direction)
     encoder_cls = ThreeTrendEncoder if include_follower else GraphObservedEncoder
     return encoder_cls(backbone, hidden=fusion_hidden)
