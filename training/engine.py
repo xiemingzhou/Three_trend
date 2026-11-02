@@ -13,9 +13,9 @@ from model.objectives import target_bins_for, task_objective, prediction_terms
 from model.utils.follower_data import FollowerCascadeData
 from model.utils.future_data import FutureTargetData, future_collate_fn
 from model.utils.observed_curve import collate_observed_curves
-from .config import (CHECKPOINT_SCHEMA, model_config,
+from .config import (CHECKPOINT_SCHEMA, ObjectiveWeights, model_config,
                      DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL)
-from .metrics import mmcas_metrics
+from .metrics import mmcas_metrics, scalar_prediction_metrics
 
 
 def seed_all(seed):
@@ -119,12 +119,13 @@ def fixed_prior_noise(raw_ids, hidden, seed, device, dtype=torch.float32, *, sam
     return torch.stack(draws).to(device)
 
 
-def evaluate(model, route, batches, device, seed):
-    """Prior-only prediction; targets are read only by metrics AFTER predict."""
+def evaluate(model, route, batches, device, seed, *, diagnostic_posterior=False):
+    """Score prior predictions; optional future-aware posterior diagnostics are separate."""
     mode = model.training
     model.eval()
     totals = {'pop': 0., 'popularity_mae': 0., 'legacy_get_smape': 0.}
     count, predictions = 0, []
+    diagnostic_totals = {}
     try:
         with torch.no_grad():
             for batch in batches:
@@ -136,6 +137,15 @@ def evaluate(model, route, batches, device, seed):
                     raise ValueError('Evaluation must use the prior path')
                 terms = prediction_terms(out, batch['targets'])
                 b = len(batch['raw_cascade_ids'])
+                if diagnostic_posterior:
+                    diagnostic, diagnostic_terms = train_forward(model, route, batch, device, ObjectiveWeights(),
+                        prior_noise=noise, posterior_noise=noise)
+                    for name, value in diagnostic_terms.items():
+                        if name != 'objective':
+                            diagnostic_totals[name] = diagnostic_totals.get(name, 0.) + float(value) * b
+                    gap = (diagnostic['popularity'] - diagnostic['prior_popularity']).abs().sum()
+                    diagnostic_totals['absolute_prediction_gap'] = diagnostic_totals.get(
+                        'absolute_prediction_gap', 0.) + float(gap)
                 totals['pop'] += float(terms['pop']) * b
                 true_total = batch['targets']['future_increment'].detach().to(out['popularity'])
                 totals['popularity_mae'] += float((out['popularity'] - true_total).abs().sum())
@@ -154,6 +164,13 @@ def evaluate(model, route, batches, device, seed):
     metrics.update(cascades=count, posterior_used=False, samples=1,
                    mmcas=mmcas_metrics([p['popularity'] for p in predictions],
                                        [p['target_popularity'] for p in predictions]))
+    metrics['diagnostics'] = scalar_prediction_metrics(
+        [p['popularity'] for p in predictions], [p['target_popularity'] for p in predictions])
+    if diagnostic_posterior:
+        metrics['posterior_diagnostic'] = {
+            'uses_future_labels': True, 'used_for_selection': False,
+            'mode': 'eval', 'common_noise': True, 'prior_sample_index': 0, 'posterior_sample_index': 0,
+            'means': {name: value / count for name, value in diagnostic_totals.items()}}
     return metrics, predictions
 
 

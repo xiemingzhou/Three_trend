@@ -15,7 +15,7 @@ from data_processing.future_labels import FutureLabelIndex, file_source
 from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
 from model.cumulative_ode import CumulativeODEError
 from training.ode_diagnostics import save_ode_failure
-from training.config import (ObjectiveWeights, model_config, normalize_model_config,
+from training.config import (ObjectiveWeights, model_config, normalize_model_config, normalize_objective_weights,
                              DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL)
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
                               train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
@@ -47,6 +47,8 @@ def main():
     parser.add_argument('--resume', type=Path, help='Resume last.pth at epoch boundary in its original output directory')
     parser.add_argument('--skip-test', action='store_true', help='Train/val only; no final test metrics')
     parser.add_argument('--log-every', type=int, default=25, help='Training progress interval in batches; 0 disables')
+    parser.add_argument('--diagnose-posterior-valid', action='store_true',
+                        help='Extra eval-mode posterior diagnostics on validation only; never used for selection')
     parser.add_argument('--future-ode-rtol', type=float, default=DEFAULT_FUTURE_ODE_RTOL)
     parser.add_argument('--future-ode-atol', type=float, default=DEFAULT_FUTURE_ODE_ATOL)
     for name, value in ObjectiveWeights().to_dict().items():
@@ -95,10 +97,12 @@ def main():
                 f'atol={saved_model_config["atol"]}; requested rtol={args.future_ode_rtol}, '
                 f'atol={args.future_ode_atol}. Changed precision requires a new run/output; '
                 'use the original tolerances only to reproduce the old run exactly.')
+        if normalize_objective_weights(saved['objective_weights']) != weights.to_dict():
+            raise ValueError('Resume objective weights differ; changed supervision requires a fresh run/output')
         if (saved.get('checkpoint_kind') != 'epoch_training' or saved['route'] != args.route
                 or saved['device'] != str(next(model.parameters()).device)
                 or saved['task_config'] != task or saved['data_identity'] != identity
-                or saved['objective_weights'] != weights.to_dict() or saved['training_config'] != training_config):
+                or saved['training_config'] != training_config):
             raise ValueError('Resume route/task/data/model/optimizer settings differ from checkpoint')
         output = args.resume.resolve().parent
         if args.output is not None and args.output.resolve() != output:
@@ -132,7 +136,9 @@ def main():
                 'torch': torch.__version__, 'tpp_enabled': False,
                 'image_mode': args.image_mode, 'image_preprocessing': image_record,
                 'log_every': args.log_every,
+                'diagnose_posterior_valid': args.diagnose_posterior_valid,
                 'popularity_target': 'reposts in (To,Tp]', 'training_prediction_source': 'posterior',
+                'training_scalar_supervision': {'posterior': 1.0, 'prior': weights.prior_pop_beta},
                 'evaluation_prediction_source': 'prior', 'evaluation_samples': 1,
                 'train_cascades': len(train_ds), 'valid_cascades': len(valid_ds)}
     (output / ('resume_config.json' if args.resume else 'run_config.json')).write_text(
@@ -162,7 +168,8 @@ def main():
                 print(f'TRAIN epoch={epoch} step={step}/{len(train_batches)} '
                       f'samples={seen}/{len(train_ds)} elapsed={time.perf_counter()-started:.1f}s '
                       f'objective={terms["objective"]:.6g}', flush=True)
-        validation, _ = evaluate(model, args.route, valid_batches, device, args.seed)
+        validation, _ = evaluate(model, args.route, valid_batches, device, args.seed,
+                                  diagnostic_posterior=args.diagnose_posterior_valid)
         improved = validation['pop'] < best_pop
         if improved:
             best_pop, best_epoch, stale = validation['pop'], epoch, 0
@@ -190,6 +197,7 @@ def main():
     best = load_training_checkpoint(output / 'best.pth', device)
     if (best['route'] != args.route or best['data_identity'] != identity or best['task_config'] != task
             or normalize_model_config(best['model_config']) != resolved_model_config
+            or normalize_objective_weights(best['objective_weights']) != weights.to_dict()
             or best['best_epoch'] != best_epoch or best['best_pop'] != best_pop):
         raise ValueError('Best checkpoint metadata differs from the validation selection')
     model.load_state_dict(best['state_dict'], strict=True)

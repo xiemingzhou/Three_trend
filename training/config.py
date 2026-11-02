@@ -24,6 +24,7 @@ def normalize_model_config(config):
 class ObjectiveWeights:
     kl_beta: float = 0.4
     mse_beta: float = 0.5
+    prior_pop_beta: float = 0.0
 
     def __post_init__(self):
         for key, value in asdict(self).items():
@@ -33,6 +34,14 @@ class ObjectiveWeights:
 
     def to_dict(self):
         return asdict(self)
+
+
+def normalize_objective_weights(config):
+    """Formal checkpoints before direct prior supervision imply weight zero."""
+    config = dict(config)
+    if not {'kl_beta', 'mse_beta'}.issubset(config):
+        raise ValueError('Checkpoint must record its KL and reconstruction weights')
+    return ObjectiveWeights(**config).to_dict()
 
 
 def model_config(route, task, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,

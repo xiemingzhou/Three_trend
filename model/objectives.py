@@ -1,4 +1,4 @@
-"""Posterior scalar MSLE plus the source VNOIP reconstruction/KL combination."""
+"""Posterior/source objective with optional direct prior scalar supervision."""
 import torch
 from torch.nn import functional as F
 from training.config import ObjectiveWeights
@@ -57,6 +57,17 @@ def task_objective(route, generated, targets, weights=None):
         terms[name] = value
     loss = (terms['pop'] + weights.mse_beta * (terms['posterior_reconstruction'] + terms['prior_reconstruction'])
             + weights.kl_beta * (terms['gaussian_kl'] + terms['terminal_alignment']))
+    if 'prior_popularity' in generated:
+        prior = generated['prior_popularity']
+        if (not torch.is_tensor(prior) or prior.dtype != generated['popularity'].dtype
+                or prior.device != generated['popularity'].device):
+            raise ValueError('Prior scalar must match posterior dtype/device')
+        terms['prior_pop'] = prediction_terms({'popularity': prior}, targets)['pop']
+    elif weights.prior_pop_beta:
+        raise ValueError('Direct prior supervision requires prior_popularity')
+    # Do not add even a zero-weight operation to the historical baseline loss.
+    if weights.prior_pop_beta:
+        loss = loss + weights.prior_pop_beta * terms['prior_pop']
     if not torch.isfinite(loss):
         raise FloatingPointError('Nonfinite task objective')
     return {'objective': loss, **terms}

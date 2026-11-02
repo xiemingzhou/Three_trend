@@ -37,6 +37,8 @@ def check_history(history, report, counts, batch_size, weights):
         require(all(math.isfinite(value) for value in terms.values()), 'Nonfinite training history')
         expected = (terms['pop'] + weights['mse_beta']*(terms['posterior_reconstruction'] + terms['prior_reconstruction'])
                     + weights['kl_beta']*(terms['gaussian_kl'] + terms['terminal_alignment']))
+        if weights.get('prior_pop_beta', 0.):
+            expected += weights['prior_pop_beta'] * terms['prior_pop']
         require(math.isclose(terms['objective'], expected, rel_tol=2e-5, abs_tol=2e-5), 'Wrong objective combination')
         validation = row['validation']
         require(validation['cascades'] == counts['valid'] and validation['posterior_used'] is False

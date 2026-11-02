@@ -24,6 +24,16 @@ class FrameworkReportTests(unittest.TestCase):
         history, report, counts, weights = self.fixture()
         self.assertEqual(check_history(history, report, counts, 2, weights)['epoch'], 1)
 
+    def test_history_includes_enabled_prior_scalar_supervision(self):
+        history, report, counts, weights = self.fixture()
+        weights['prior_pop_beta'] = .25
+        for row in history:
+            row['train'].update(prior_pop=4., objective=14.2)
+        check_history(history, report, counts, 2, weights)
+        history[0]['train']['objective'] = 13.2
+        with self.assertRaisesRegex(ValueError, 'Wrong objective'):
+            check_history(history, report, counts, 2, weights)
+
     def test_history_rejects_bad_loss_or_dropped_singleton(self):
         for key, value in (('objective', 9.), ('objective', float('nan'))):
             history, report, counts, weights = self.fixture()

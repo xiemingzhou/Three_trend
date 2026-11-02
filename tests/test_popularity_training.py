@@ -91,6 +91,92 @@ class PopularityTrainingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'posterior'):
             task_objective('variational', {'popularity': torch.zeros(2), 'prediction_source': 'prior'}, target)
 
+    def test_direct_prior_scalar_loss_coefficients_and_zero_weight_equivalence(self):
+        import torch
+        from model.objectives import task_objective
+        from training.config import ObjectiveWeights
+        posterior = torch.tensor([0., 3.], dtype=torch.float64, requires_grad=True)
+        prior = torch.tensor([3., 0.], dtype=torch.float64, requires_grad=True)
+        auxiliary = {name: posterior.new_tensor(0.) for name in (
+            'gaussian_kl', 'terminal_alignment', 'posterior_reconstruction', 'prior_reconstruction')}
+        old_output = {'popularity': posterior, 'prediction_source': 'posterior', 'loss_terms': auxiliary}
+        generated = {**old_output, 'prior_popularity': prior}
+        target = self.labels(torch.tensor([[3, 0], [0, 8]]))
+        old = task_objective('variational', old_output, target)
+        disabled = task_objective('variational', generated, target)
+        torch.testing.assert_close(disabled['objective'], old['objective'], atol=0, rtol=0)
+        disabled['objective'].backward(retain_graph=True)
+        self.assertIsNone(prior.grad)
+        posterior.grad = None
+        enabled = task_objective('variational', generated, target, ObjectiveWeights(prior_pop_beta=.25))
+        expected_prior = math.log2(9)**2 / 2
+        self.assertAlmostEqual(enabled['prior_pop'].item(), expected_prior, places=13)
+        self.assertAlmostEqual(enabled['objective'].item(), old['objective'].item()+.25*expected_prior, places=13)
+        enabled['objective'].backward()
+        torch.testing.assert_close(prior.grad, prior.new_tensor([0., -.25*math.log2(9)/math.log(2)]),
+                                   atol=1e-13, rtol=1e-13)
+        with self.assertRaisesRegex(ValueError, 'requires prior_popularity'):
+            task_objective('variational', old_output, target, ObjectiveWeights(prior_pop_beta=.25))
+        for invalid in (torch.zeros(2, 1), torch.tensor([-1., 1.], dtype=torch.float64),
+                        torch.ones(2, dtype=torch.float32)):
+            with self.assertRaises(ValueError):
+                task_objective('variational', {**generated, 'prior_popularity': invalid}, target)
+
+    def test_prior_scalar_reuses_path_and_backpropagates_to_deployment_networks(self):
+        import torch
+        from training.config import ObjectiveWeights
+        from training.engine import train_forward
+        model, batch = self.fixture()
+        model.eval()
+        parameters = tuple(model.parameters())
+        with patch.object(model.head, '_solve', wraps=model.head._solve) as solve:
+            generated, terms = train_forward(model, 'variational', batch, torch.device('cpu'),
+                ObjectiveWeights(prior_pop_beta=.25), torch.zeros(2, 4), torch.zeros(2, 4))
+        self.assertEqual(solve.call_count, 2)
+        torch.testing.assert_close(generated['prior_popularity'], model.head.readout(
+            model.encode_context({'features': batch['model_inputs']['features']})['condition'],
+            generated['prior_path']['log_cumulative']))
+        # At zero weight both value and gradients equal the original objective.
+        from model.objectives import task_objective
+        legacy = task_objective('variational', {k: v for k, v in generated.items() if k != 'prior_popularity'},
+                                batch['targets'])['objective']
+        zero = task_objective('variational', generated, batch['targets'])['objective']
+        torch.testing.assert_close(zero, legacy, atol=0, rtol=0)
+        a = torch.autograd.grad(legacy, parameters, retain_graph=True, allow_unused=True)
+        b = torch.autograd.grad(zero, parameters, retain_graph=True, allow_unused=True)
+        for before, after in zip(a, b):
+            if before is None:
+                self.assertIsNone(after)
+            else:
+                torch.testing.assert_close(after, before, atol=0, rtol=0)
+        terms['prior_pop'].backward()
+        for network in (model.head.prior_distribution, model.head.intensity_ode_func,
+                        model.head.pred, model.encoder):
+            gradients = [p.grad for p in network.parameters() if p.grad is not None]
+            self.assertTrue(gradients and all(torch.isfinite(g).all() for g in gradients))
+            self.assertGreater(sum(g.abs().sum().item() for g in gradients), 0.)
+        self.assertTrue(all(p.grad is None for p in model.head.post_distribution.parameters()))
+
+    def test_validation_posterior_diagnostics_do_not_change_prior_prediction_or_rng(self):
+        import torch
+        from training.engine import evaluate
+        model, batch = self.fixture()
+        model.train()
+        base, predictions = evaluate(model, 'variational', [batch], torch.device('cpu'), 11)
+        state = torch.get_rng_state()
+        checked, actual = evaluate(model, 'variational', [batch], torch.device('cpu'), 11,
+                                   diagnostic_posterior=True)
+        self.assertTrue(model.training)
+        self.assertEqual(predictions, actual)
+        self.assertEqual(base, {k: v for k, v in checked.items() if k != 'posterior_diagnostic'})
+        torch.testing.assert_close(state, torch.get_rng_state(), atol=0, rtol=0)
+        diagnostic = checked['posterior_diagnostic']
+        self.assertTrue(diagnostic['uses_future_labels'])
+        self.assertFalse(diagnostic['used_for_selection'])
+        self.assertFalse(checked['posterior_used'])
+        self.assertIn('prior_pop', diagnostic['means'])
+        self.assertIn('posterior_reconstruction', diagnostic['means'])
+
     def test_engine_uses_new_factory_and_full_raw_observed_counts(self):
         import torch
         from training.config import ObjectiveWeights, model_config

@@ -1,7 +1,8 @@
 """Training configuration contract without neural runtime dependencies."""
 import unittest
 from data_processing.future_labels import make_config
-from training.config import CHECKPOINT_SCHEMA, ObjectiveWeights, model_config, normalize_model_config
+from training.config import (CHECKPOINT_SCHEMA, ObjectiveWeights, model_config,
+                             normalize_model_config, normalize_objective_weights)
 
 
 class TrainingConfigTests(unittest.TestCase):
@@ -16,8 +17,19 @@ class TrainingConfigTests(unittest.TestCase):
         self.assertEqual(ObjectiveWeights(**values).to_dict(), values)
 
     def test_source_style_weights_and_scalar_checkpoint_version(self):
-        self.assertEqual(ObjectiveWeights().to_dict(), {'kl_beta': .4, 'mse_beta': .5})
+        self.assertEqual(ObjectiveWeights().to_dict(), {'kl_beta': .4, 'mse_beta': .5, 'prior_pop_beta': 0.})
         self.assertEqual(CHECKPOINT_SCHEMA, 'trend_popularity_training_v2')
+
+    def test_legacy_weights_mean_no_direct_prior_supervision(self):
+        legacy = {'kl_beta': .4, 'mse_beta': .5}
+        normalized = normalize_objective_weights(legacy)
+        self.assertEqual(normalized, ObjectiveWeights().to_dict())
+        self.assertNotIn('prior_pop_beta', legacy)
+        enabled = ObjectiveWeights(prior_pop_beta=.25).to_dict()
+        self.assertNotEqual(normalized, enabled)
+        self.assertEqual(normalize_objective_weights(enabled), enabled)
+        with self.assertRaisesRegex(ValueError, 'must record'):
+            normalize_objective_weights({'prior_pop_beta': .25})
 
     def test_popularity_model_follows_target_task(self):
         task = make_config()

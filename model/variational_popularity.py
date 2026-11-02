@@ -37,7 +37,7 @@ class VariationalPopularityHead(nn.Module):
     """Directly own context networks, cumulative dynamics and scalar readout.
 
     forward/predict sample the prior once. variational_terms generates both
-    paths but reads popularity from the posterior only. No weighted task loss.
+    paths and reads both through the same scalar head. No weighted task loss.
     """
     def __init__(self, future_bins, future_edges, observation_fraction,
                  condition_hidden=64, latent_hidden=64, heads=2,
@@ -160,6 +160,7 @@ class VariationalPopularityHead(nn.Module):
                  'posterior_reconstruction': F.mse_loss(posterior_path['log_cumulative'], target_log),
                  'prior_reconstruction': F.mse_loss(prior_path['log_cumulative'], target_log)}
         return {'popularity': self.readout(condition, posterior_path['log_cumulative']),
+                'prior_popularity': self.readout(condition, prior_path['log_cumulative']),
                 'prediction_source': 'posterior', 'loss_terms': terms,
                 'prior_path': prior_path, 'posterior_path': posterior_path,
                 'prior_mu': prior.loc, 'prior_scale': prior.scale,

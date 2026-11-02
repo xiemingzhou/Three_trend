@@ -1,5 +1,6 @@
 """Compare cleanup to the actual preceding commit, without restoring old files."""
 import ast
+import copy
 import importlib.util
 import math
 from pathlib import Path
@@ -32,7 +33,20 @@ class CleanupStructureTests(unittest.TestCase):
         after = named(ast.parse((ROOT/'model/variational_popularity.py').read_text(encoding='utf-8-sig')),
                       'VariationalPopularityHead')
         for name in ('_sample', '_solve', 'readout', 'forward', 'predict', 'variational_terms'):
-            self.assertEqual(ast.dump(named(before, name)), ast.dump(named(after, name)), name)
+            current_method = copy.deepcopy(named(after, name))
+            if name == 'variational_terms':
+                # The supervised prior extension adds exactly one readout entry.
+                # Every pre-existing statement and return field must stay intact.
+                returned = current_method.body[-1].value
+                indices = [i for i, key in enumerate(returned.keys)
+                           if isinstance(key, ast.Constant) and key.value == 'prior_popularity']
+                self.assertEqual(len(indices), 1)
+                index = indices[0]
+                expected = ast.parse("self.readout(condition, prior_path['log_cumulative'])", mode='eval').body
+                self.assertEqual(ast.dump(returned.values[index]), ast.dump(expected))
+                returned.keys.pop(index)
+                returned.values.pop(index)
+            self.assertEqual(ast.dump(named(before, name)), ast.dump(current_method), name)
         old_base = named(previous, 'VariationalFutureHead')
         self.assertEqual(ast.dump(named(old_base, '_normal')), ast.dump(named(after, '_normal')))
         class DirectCondition(ast.NodeTransformer):
