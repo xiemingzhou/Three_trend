@@ -140,8 +140,12 @@ def get_non_pad_mask(seq):
 
 
 class MMCas(SpatiotemporalModel):
-    def __init__(self, temporal_model, tweet_gnn, cascade_gnn, x_dim, y_dim):
+    def __init__(self, temporal_model, tweet_gnn, cascade_gnn, x_dim, y_dim,
+                 attribute_graph_direction='bidirectional'):
         super().__init__()
+        if attribute_graph_direction not in ('outward', 'bidirectional'):
+            raise ValueError('Unknown attribute graph direction')
+        self.attribute_graph_direction = attribute_graph_direction
         self.temporal_model = temporal_model
         self.tweet_gnn = tweet_gnn
         self.cascade_gnn = cascade_gnn
@@ -196,6 +200,8 @@ class MMCas(SpatiotemporalModel):
                 edge1 = torch.zeros(1, node_num - 1)
                 edge2 = torch.arange(1, node_num, 1).unsqueeze(0)
                 edge_index_s = torch.cat([edge1, edge2], dim=0).long()
+                if self.attribute_graph_direction == 'bidirectional':
+                    edge_index_s = torch.cat((edge_index_s, edge_index_s.flip(0)), dim=1)
                 x_s = torch.cat([cascade_local_feature[i].unsqueeze(0), cascade_global_feature[i].unsqueeze(0),
                                  cascade_user_feature_extact[i].unsqueeze(0), cascade_text_feature[i].unsqueeze(0)],
                                 dim=0)

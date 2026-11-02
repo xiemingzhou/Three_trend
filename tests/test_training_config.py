@@ -36,6 +36,7 @@ class TrainingConfigTests(unittest.TestCase):
         variational = model_config('variational', task)
         self.assertEqual(variational['future_bins'], 7)
         self.assertTrue(variational['include_follower'])
+        self.assertEqual(variational['attribute_graph_direction'], 'bidirectional')
         self.assertEqual(variational['future_edges'], task['tau_edges'])
         self.assertEqual(variational['observation_seconds'], 10800)
         self.assertEqual(variational['prediction_seconds'], 86400)
@@ -56,13 +57,25 @@ class TrainingConfigTests(unittest.TestCase):
 
     def test_legacy_precision_is_explicit_and_different_from_new_default(self):
         current = model_config('variational', make_config())
-        legacy = {key: value for key, value in current.items() if key not in ('rtol', 'atol')}
+        legacy = {key: value for key, value in current.items()
+                  if key not in ('rtol', 'atol', 'attribute_graph_direction')}
         normalized = normalize_model_config(legacy)
         self.assertEqual((normalized['rtol'], normalized['atol']), (1e-3, 1e-4))
+        self.assertEqual(normalized['attribute_graph_direction'], 'outward')
         self.assertNotEqual(normalized, current)
         self.assertNotIn('rtol', legacy)
         self.assertEqual(normalized, model_config('variational', make_config(),
-                         future_ode_rtol=1e-3, future_ode_atol=1e-4))
+                         future_ode_rtol=1e-3, future_ode_atol=1e-4, attribute_graph_direction='outward'))
+
+    def test_graph_direction_defaults_legacy_and_validation(self):
+        current = model_config('variational', make_config())
+        legacy = {k: v for k, v in current.items() if k != 'attribute_graph_direction'}
+        self.assertEqual(normalize_model_config(legacy)['attribute_graph_direction'], 'outward')
+        self.assertNotIn('attribute_graph_direction', legacy)
+        self.assertNotEqual(normalize_model_config(legacy), current)
+        for value in ('inward', '', None, True, 0):
+            with self.assertRaises(ValueError):
+                model_config('variational', make_config(), attribute_graph_direction=value)
 
     def test_precision_rejects_nonpositive_nonfinite_and_boolean_values(self):
         for key in ('future_ode_rtol', 'future_ode_atol'):

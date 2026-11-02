@@ -14,7 +14,7 @@ from model.utils.follower_data import FollowerCascadeData
 from model.utils.future_data import FutureTargetData, future_collate_fn
 from model.utils.observed_curve import collate_observed_curves
 from .config import (CHECKPOINT_SCHEMA, ObjectiveWeights, model_config,
-                     DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL)
+                     DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION)
 from .metrics import mmcas_metrics, scalar_prediction_metrics
 
 
@@ -25,9 +25,11 @@ def seed_all(seed):
 
 
 def build_model(route, task, device, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
-                future_ode_atol=DEFAULT_FUTURE_ODE_ATOL):
+                future_ode_atol=DEFAULT_FUTURE_ODE_ATOL,
+                attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION):
     return build_variational_popularity_model(**model_config(route, task,
-        future_ode_rtol=future_ode_rtol, future_ode_atol=future_ode_atol)).to(device)
+        future_ode_rtol=future_ode_rtol, future_ode_atol=future_ode_atol,
+        attribute_graph_direction=attribute_graph_direction)).to(device)
 
 
 def dataset(args, task, split):
@@ -197,9 +199,12 @@ def restore_rng(state, generator, device):
 
 def checkpoint_payload(model, optimizer, route, task, source, weights, generator, **metadata):
     device = next(model.parameters()).device
+    backbone = getattr(model.encoder, 'backbone', model.encoder)
+    graph_direction = getattr(backbone, 'attribute_graph_direction', DEFAULT_ATTRIBUTE_GRAPH_DIRECTION)
     return {'checkpoint_schema': CHECKPOINT_SCHEMA, 'route': route,
             'model_config': model_config(route, task, future_ode_rtol=model.head.rtol,
-                                         future_ode_atol=model.head.atol),
+                                         future_ode_atol=model.head.atol,
+                                         attribute_graph_direction=graph_direction),
             'task_config': task, 'source': source,
             'objective_weights': weights.to_dict(), 'state_dict': model.state_dict(),
             'optimizer_state_dict': optimizer.state_dict(), 'device': str(device),
