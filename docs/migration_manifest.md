@@ -1,5 +1,7 @@
 # Migration manifest
 
+2026-11-02 update: the attribute star graph now supports explicit outward/bidirectional modes, defaulting to bidirectional for new training. Source checks allow exactly the reverse-edge block; all other graph operations remain checked against the snapshot. Historical statements below describe earlier migration stages. See `bidirectional_attribute_graph.md` for configuration and checkpoint compatibility.
+
 ## 当前来源与适配边界（2026-10-23）
 
 下方英文清单及SHA表保留原移植阶段证据，其中“当前”、确定性头、To零初值、c再投影和多样本均值等表述只对应当时版本。当前正式实现参见[接口约定](requirements_and_interfaces.md)，服务器证据见[05b89ac验收](scalar_framework_validation_20261023.json)。本次文档更新没有重新核验论文全文，也不把源码一致性当成论文正确性的证明。
