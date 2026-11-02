@@ -1,5 +1,7 @@
 # 先验最终数量监督的实现与运行
 
+后续图修正：当前新训练默认使用双向属性图。本页原先验监督对照命令明确指定`outward`以保留单独变量；双向与先验监督共同启用的命令见[双向属性图说明](bidirectional_attribute_graph.md)。
+
 本轮按用户《优化方案》第4.1、5.3节实施先验标量监督，位于独立分支`feat/prior-popularity-supervision`，基于`fa3f9e8`。仅推送该分支，不合并main。总优化范围仍为E1–E4；本轮只完成E2，Huber、重平衡和输入长度调整不混入本次对照。
 
 ## 修改与方案章节对应
@@ -73,6 +75,7 @@ python -B -u tools/train_trends.py \
   --max-seq 100 --epochs 50 --patience 10 --batch-size 64 \
   --lr 0.001 --weight-decay 0.000001 --clip-norm 5 \
   --kl-beta 0.4 --mse-beta 0.5 --prior-pop-beta 0.25 \
+  --attribute-graph-direction outward \
   --seed 7 --device cuda:0 --log-every 25 \
   --future-ode-rtol 1e-5 --future-ode-atol 1e-7 \
   --diagnose-posterior-valid --output "$TT_PRIOR_RUN" \
