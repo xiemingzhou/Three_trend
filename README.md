@@ -1,5 +1,7 @@
 # Three_trend
 
+2026-11-04：观测ConCat ODE能量正则新增`--observed-otreg-strength`参数，默认0.1保留历史行为；与MMCas系数对照时显式传0.0001。实际值写入运行／检查点，旧缺字段按0.1恢复，改变系数需独立新训练。观测容差仍为1e-6，其他损失、图方向和未来精度不变；后台命令见[观测ODE正则参数说明](docs/observed_ode_regularization.md)。
+
 2026-11-03：按用户要求，将此前的双向属性图代码及说明单独cherry-pick到main。一级帖内属性图默认补齐外围到中心的反向边，二级级联图、ConCat、粉丝TCN和三路融合保持原样；历史检查点按单向解释，现有预编码缓存可复用。先验最终标量直接监督及其额外诊断仍保留在`feat/prior-popularity-supervision`分支，本次main未引入；main的后台运行与兼容规则见[双向属性图说明](docs/bidirectional_attribute_graph.md)。
 
 2026-11-02：A版有图与无图运行均已完成16轮早停和最终测试。有图best在epoch=5，验证log2-MSLE为0.857600，测试为0.885550。后续依用户《优化方案》推进，保留GNN、ConCat和粉丝三路结构；本轮先新增E1最佳权重推理对照及原始尺度/分组指标，不改变模型或训练目标。各项修改对应方案章节、服务器命令及验证边界见[优化方案实施记录](docs/optimization_plan_20261102.md)。
