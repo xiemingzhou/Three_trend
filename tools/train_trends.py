@@ -16,7 +16,8 @@ from data_processing.image_preprocessing import IMAGE_METADATA, read_image_prepr
 from model.cumulative_ode import CumulativeODEError
 from training.ode_diagnostics import save_ode_failure
 from training.config import (ObjectiveWeights, model_config, normalize_model_config,
-                             DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION)
+                             DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
+                             DEFAULT_OBSERVED_OTREG_STRENGTH)
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
                               train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
 
@@ -49,6 +50,8 @@ def main():
     parser.add_argument('--log-every', type=int, default=25, help='Training progress interval in batches; 0 disables')
     parser.add_argument('--future-ode-rtol', type=float, default=DEFAULT_FUTURE_ODE_RTOL)
     parser.add_argument('--future-ode-atol', type=float, default=DEFAULT_FUTURE_ODE_ATOL)
+    parser.add_argument('--observed-otreg-strength', type=float, default=DEFAULT_OBSERVED_OTREG_STRENGTH,
+                        help='Observed ConCat ODE energy regularization; legacy default 0.1, MMCas comparison 0.0001')
     parser.add_argument('--attribute-graph-direction', choices=('outward', 'bidirectional'),
                         default=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION)
     for name, value in ObjectiveWeights().to_dict().items():
@@ -57,8 +60,9 @@ def main():
     if (min(args.epochs, args.batch_size, args.max_seq, args.patience) < 1 or args.log_every < 0
             or args.seed < 0 or not math.isfinite(args.lr) or args.lr <= 0
             or not math.isfinite(args.weight_decay) or args.weight_decay < 0
-            or not math.isfinite(args.clip_norm) or args.clip_norm <= 0):
-        parser.error('Require positive counts/lr/clip, nonnegative finite decay/seed')
+            or not math.isfinite(args.clip_norm) or args.clip_norm <= 0
+            or not math.isfinite(args.observed_otreg_strength) or args.observed_otreg_strength < 0):
+        parser.error('Require positive counts/lr/clip, nonnegative finite decay/seed/observed regularization')
     weights = ObjectiveWeights(**{name: getattr(args, name) for name in ObjectiveWeights().to_dict()})
     seed_all(args.seed)
     device = torch.device(args.device)
@@ -67,7 +71,8 @@ def main():
     task = index.config
     resolved_model_config = model_config(args.route, task, future_ode_rtol=args.future_ode_rtol,
                                          future_ode_atol=args.future_ode_atol,
-                                         attribute_graph_direction=args.attribute_graph_direction)
+                                         attribute_graph_direction=args.attribute_graph_direction,
+                                         observed_otreg_strength=args.observed_otreg_strength)
     image_record = read_image_preprocessing(Path('data') / args.graph_data, index.source, task, args.max_seq)
     args.image_mode = image_record['image_mode'] if image_record else 'unrecorded'
     train_ds, valid_ds = dataset(args, task, 'train'), dataset(args, task, 'valid')
@@ -86,7 +91,8 @@ def main():
                        ('batch_size', 'lr', 'weight_decay', 'clip_norm', 'patience', 'seed', 'max_seq')}
     model = build_model(args.route, task, device, future_ode_rtol=args.future_ode_rtol,
                         future_ode_atol=args.future_ode_atol,
-                        attribute_graph_direction=args.attribute_graph_direction)
+                        attribute_graph_direction=args.attribute_graph_direction,
+                        observed_otreg_strength=args.observed_otreg_strength)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     generator = torch.Generator().manual_seed(args.seed)
     first_epoch, best_epoch, best_pop, stale, history = 0, -1, float('inf'), 0, []
@@ -96,7 +102,7 @@ def main():
         if saved_model_config != resolved_model_config:
             raise ValueError(
                 f'Resume model config differs: saved={saved_model_config}; requested={resolved_model_config}. '
-                'Changed graph direction/precision requires a new run/output; '
+                'Changed graph direction/precision/observed regularization requires a new run/output; '
                 'use the original settings to reproduce the old run exactly.')
         if (saved.get('checkpoint_kind') != 'epoch_training' or saved['route'] != args.route
                 or saved['device'] != str(next(model.parameters()).device)

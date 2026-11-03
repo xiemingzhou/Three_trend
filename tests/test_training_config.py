@@ -25,6 +25,7 @@ class TrainingConfigTests(unittest.TestCase):
         self.assertEqual(variational['future_bins'], 7)
         self.assertTrue(variational['include_follower'])
         self.assertEqual(variational['attribute_graph_direction'], 'bidirectional')
+        self.assertEqual(variational['observed_otreg_strength'], .1)
         self.assertEqual(variational['future_edges'], task['tau_edges'])
         self.assertEqual(variational['observation_seconds'], 10800)
         self.assertEqual(variational['prediction_seconds'], 86400)
@@ -70,6 +71,22 @@ class TrainingConfigTests(unittest.TestCase):
             for value in (0., -1., float('nan'), float('inf'), True, '1e-5'):
                 with self.assertRaises(ValueError):
                     model_config('variational', make_config(), **{key: value})
+
+    def test_observed_regularization_legacy_zero_and_changed_resume_identity(self):
+        current = model_config('variational', make_config())
+        legacy = {k: v for k, v in current.items() if k != 'observed_otreg_strength'}
+        self.assertEqual(normalize_model_config(legacy), current)
+        self.assertNotIn('observed_otreg_strength', legacy)
+        reduced = model_config('variational', make_config(), observed_otreg_strength=.0001)
+        self.assertNotEqual(normalize_model_config(legacy), reduced)
+        self.assertEqual({k: v for k, v in reduced.items() if k != 'observed_otreg_strength'}, legacy)
+        self.assertEqual(model_config('variational', make_config(), observed_otreg_strength=0.)[
+            'observed_otreg_strength'], 0.)
+        for value in (-1, float('nan'), float('inf'), True, '0.0001', None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                model_config('variational', make_config(), observed_otreg_strength=value)
+            with self.subTest(saved=value), self.assertRaises(ValueError):
+                normalize_model_config({**current, 'observed_otreg_strength': value})
 
 
 if __name__ == '__main__':

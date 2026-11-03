@@ -8,14 +8,19 @@ CHECKPOINT_SCHEMA = 'trend_popularity_training_v2'
 DEFAULT_FUTURE_ODE_RTOL = 1e-5
 DEFAULT_FUTURE_ODE_ATOL = 1e-7
 DEFAULT_ATTRIBUTE_GRAPH_DIRECTION = 'bidirectional'
+DEFAULT_OBSERVED_OTREG_STRENGTH = 0.1
 
 
 def normalize_model_config(config):
-    """Old v2 runs omitted direction/tolerances: outward edges, VNOIP precision."""
+    """Legacy omissions mean outward edges, VNOIP precision and observed energy 0.1."""
     result = dict(config)
     direction = result.setdefault('attribute_graph_direction', 'outward')
     if direction not in ('outward', 'bidirectional'):
         raise ValueError('Attribute graph direction must be outward or bidirectional')
+    strength = result.setdefault('observed_otreg_strength', DEFAULT_OBSERVED_OTREG_STRENGTH)
+    if (isinstance(strength, bool) or not isinstance(strength, numbers.Real)
+            or not math.isfinite(strength) or strength < 0):
+        raise ValueError('Observed ODE regularization must be finite and nonnegative')
     for key, legacy in (('rtol', 1e-3), ('atol', 1e-4)):
         value = result.setdefault(key, legacy)
         if (isinstance(value, bool) or not isinstance(value, numbers.Real)
@@ -41,10 +46,12 @@ class ObjectiveWeights:
 
 def model_config(route, task, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
                  future_ode_atol=DEFAULT_FUTURE_ODE_ATOL,
-                 attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION):
+                 attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
+                 observed_otreg_strength=DEFAULT_OBSERVED_OTREG_STRENGTH):
     if route != 'variational':
         raise ValueError('Only the variational popularity route is supported')
     return normalize_model_config({'future_bins': task['future_bins'], 'include_follower': True,
             'attribute_graph_direction': attribute_graph_direction,
+            'observed_otreg_strength': observed_otreg_strength,
             'future_edges': list(task['tau_edges']), 'observation_seconds': task['observation_seconds'],
             'prediction_seconds': task['prediction_seconds'], 'rtol': future_ode_rtol, 'atol': future_ode_atol})

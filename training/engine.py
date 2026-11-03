@@ -14,7 +14,8 @@ from model.utils.follower_data import FollowerCascadeData
 from model.utils.future_data import FutureTargetData, future_collate_fn
 from model.utils.observed_curve import collate_observed_curves
 from .config import (CHECKPOINT_SCHEMA, model_config,
-                     DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION)
+                     DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
+                     DEFAULT_OBSERVED_OTREG_STRENGTH)
 from .metrics import mmcas_metrics
 
 
@@ -26,10 +27,12 @@ def seed_all(seed):
 
 def build_model(route, task, device, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
                 future_ode_atol=DEFAULT_FUTURE_ODE_ATOL,
-                attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION):
+                attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
+                observed_otreg_strength=DEFAULT_OBSERVED_OTREG_STRENGTH):
     return build_variational_popularity_model(**model_config(route, task,
         future_ode_rtol=future_ode_rtol, future_ode_atol=future_ode_atol,
-        attribute_graph_direction=attribute_graph_direction)).to(device)
+        attribute_graph_direction=attribute_graph_direction,
+        observed_otreg_strength=observed_otreg_strength)).to(device)
 
 
 def dataset(args, task, split):
@@ -184,10 +187,14 @@ def checkpoint_payload(model, optimizer, route, task, source, weights, generator
     device = next(model.parameters()).device
     backbone = getattr(model.encoder, 'backbone', model.encoder)
     graph_direction = getattr(backbone, 'attribute_graph_direction', DEFAULT_ATTRIBUTE_GRAPH_DIRECTION)
+    temporal = getattr(backbone, 'temporal_model', None)
+    solver = getattr(temporal, 'ode_solver', None)
+    strength = getattr(solver, 'energy_regularization', DEFAULT_OBSERVED_OTREG_STRENGTH)
     return {'checkpoint_schema': CHECKPOINT_SCHEMA, 'route': route,
             'model_config': model_config(route, task, future_ode_rtol=model.head.rtol,
                                          future_ode_atol=model.head.atol,
-                                         attribute_graph_direction=graph_direction),
+                                         attribute_graph_direction=graph_direction,
+                                         observed_otreg_strength=strength),
             'task_config': task, 'source': source,
             'objective_weights': weights.to_dict(), 'state_dict': model.state_dict(),
             'optimizer_state_dict': optimizer.state_dict(), 'device': str(device),

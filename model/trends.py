@@ -1,4 +1,6 @@
 """Graph/ConCat condition encoders with optional event-bin follower branch."""
+import math
+import numbers
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -80,14 +82,18 @@ class ThreeTrendEncoder(GraphObservedEncoder):
 
 
 def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
-                        fusion_hidden=64, include_follower=False, attribute_graph_direction='bidirectional'):
+                        fusion_hidden=64, include_follower=False, attribute_graph_direction='bidirectional',
+                        observed_otreg_strength=0.1):
     """Build the upper path with ConCat and explicit attribute edge direction."""
     from .spatiotemporal import MMCas
     from .gnn.gcn import SuperGAT
     from .temporal.concat_neural import NeuralPointProcess
+    if (isinstance(observed_otreg_strength, bool) or not isinstance(observed_otreg_strength, numbers.Real)
+            or not math.isfinite(observed_otreg_strength) or observed_otreg_strength < 0):
+        raise ValueError('Observed ODE regularization must be finite and nonnegative')
     temporal = NeuralPointProcess(cond_dim=2 * x_dim + 2 * y_dim,
                             hidden_dims=[temporal_hidden], cond=True, style='gru',
-                            otreg_strength=0.1)
+                            otreg_strength=observed_otreg_strength)
     backbone = MMCas(temporal, SuperGAT(x_dim, x_dim, graph_heads),
                      SuperGAT(x_dim, x_dim, graph_heads), x_dim, y_dim,
                      attribute_graph_direction=attribute_graph_direction)

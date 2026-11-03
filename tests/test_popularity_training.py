@@ -18,6 +18,32 @@ HAS_NEURAL_RUNTIME = all(importlib.util.find_spec(name) is not None
 
 @unittest.skipUnless(HAS_NEURAL_RUNTIME, 'requires torch, torchdiffeq and existing model import dependencies')
 class PopularityTrainingTests(unittest.TestCase):
+    def test_observed_energy_strength_changes_gradient_not_forward(self):
+        import torch
+        from model.temporal.concat_neural import TimeVariableODE
+
+        class ConstantDrift(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.rate = torch.nn.Parameter(torch.tensor(2.))
+
+            def forward(self, time, states):
+                return tuple(torch.ones_like(state) * self.rate for state in states)
+
+        outputs = []
+        for strength in (0., .0001, .1):
+            drift = ConstantDrift()
+            solver = TimeVariableODE(drift, atol=1e-6, rtol=1e-6, energy_regularization=strength)
+            trajectory, = solver.integrate(torch.tensor([0.]), torch.tensor([1.]),
+                                            (torch.zeros(1, 1),))
+            endpoint = trajectory[-1].sum()
+            endpoint.backward()
+            # x(1)=w; E=w^2, hence d(x+lambda*E)/dw=1+2*lambda*w.
+            self.assertAlmostEqual(float(endpoint.detach()), 2., places=4)
+            self.assertAlmostEqual(float(drift.rate.grad), 1 + 4 * strength, places=4)
+            outputs.append(endpoint.detach())
+        torch.testing.assert_close(outputs[0], outputs[-1], atol=1e-5, rtol=1e-5)
+
     def labels(self, bins):
         return {'future_bin_counts': bins, 'future_increment': bins.sum(-1),
                 'future_cumulative': bins.cumsum(-1)}
@@ -106,12 +132,22 @@ class PopularityTrainingTests(unittest.TestCase):
         self.assertEqual(actual_model.head.pred.linear1.in_features, 72)
         self.assertTrue(hasattr(actual_model.encoder.fusion, 'follower'))
         self.assertEqual(actual_model.encoder.backbone.attribute_graph_direction, 'bidirectional')
+        self.assertEqual(actual_model.encoder.backbone.temporal_model.ode_solver.energy_regularization, .1)
         # Checkpoint the actual setting, even when it differs from the new default.
         from training.engine import checkpoint_payload
         actual_model.encoder.backbone.attribute_graph_direction = 'outward'
         saved = checkpoint_payload(actual_model, torch.optim.AdamW(actual_model.parameters()), 'variational',
             batch['target_config'], {}, ObjectiveWeights(), torch.Generator().manual_seed(7))
         self.assertEqual(saved['model_config']['attribute_graph_direction'], 'outward')
+        reduced = build_model('variational', batch['target_config'], torch.device('cpu'),
+                              observed_otreg_strength=.0001)
+        self.assertEqual(reduced.encoder.backbone.temporal_model.ode_solver.energy_regularization, .0001)
+        self.assertEqual((reduced.head.rtol, reduced.head.atol), (1e-5, 1e-7))
+        # Persist the live solver's value rather than silently recording the default.
+        reduced.encoder.backbone.temporal_model.ode_solver.energy_regularization = .0002
+        reduced_saved = checkpoint_payload(reduced, torch.optim.AdamW(reduced.parameters()), 'variational',
+            batch['target_config'], {}, ObjectiveWeights(), torch.Generator().manual_seed(7))
+        self.assertEqual(reduced_saved['model_config']['observed_otreg_strength'], .0002)
         inputs = prepare_inputs(batch, 'variational', torch.device('cpu'))
         self.assertFalse(set(batch['targets']).intersection(inputs))
         self.assertNotIn('cascade_label_data', inputs)
