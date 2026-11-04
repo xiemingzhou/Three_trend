@@ -3,7 +3,7 @@ import math
 import numbers
 
 
-BRANCH_READOUT = 'h_obs'
+BRANCH_READOUT = 'h_obs_integral_follower'
 CHECKPOINT_SCHEMA = 'observed_popularity_training_v1'
 READOUTS = ('h_obs', 'h_obs_integral', 'h_obs_integral_follower')
 
