@@ -3,3 +3,4 @@ model/vnoip_source/mlp.py -text
 model/vnoip_source/TransformerBlock.py -text
 # This untouched source snapshot includes its original trailing blank line.
 tools/reference_vnoip.py -text whitespace=-blank-at-eof
+tools/launch_observed.sh text eol=lf
