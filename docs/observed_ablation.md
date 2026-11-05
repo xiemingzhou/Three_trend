@@ -1,5 +1,7 @@
 # ConCat观测输出的三组直接监督消融
 
+2026-11-05新增图摘要拼接/main上层直接监督两组，见[新增两组说明与服务器命令](observed_graph_ablation_20261105.md)。原三组分支及其历史实验保持不变。
+
 共同起点：main `e7b1985f9e08d128adab7aaf2003917f4f11d42f`。三个分支使用相同实现，只有`training/observed_config.py::BRANCH_READOUT`的固定值不同，CLI不能将一个分支切换为另一种读出。
 
 | 分支 | 固定读出 | 输入宽度 |

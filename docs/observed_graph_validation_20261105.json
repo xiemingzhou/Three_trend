@@ -1,0 +1,55 @@
+{
+  "date": "2026-11-05",
+  "scope": "synthetic CPU regression; not real Twitter A or server training",
+  "branch": "ablation/h-obs-integral-follower-graph",
+  "branch_readout": "h_obs_integral_follower_graph",
+  "main_reference": "e7b1985f9e08d128adab7aaf2003917f4f11d42f",
+  "third_group_reference": "5c88d9ba79f7744d38572d8106142ef306390712",
+  "python": "3.10.21 | packaged by Anaconda, Inc. | (main, Aug 27 2026, 14:35:39) [MSC v.1942 64 bit (AMD64)]",
+  "versions": {
+    "torch": "2.7.1+cpu",
+    "torch-geometric": "2.3.1",
+    "torchdiffeq": "0.2.3",
+    "numpy": "1.26.4"
+  },
+  "full_suite": {
+    "tests": 118,
+    "seconds": 18.522,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "observed_tests": 12,
+  "new_parameter_counts": {
+    "h_obs_integral_follower_graph": 240422,
+    "main_upper": 234409
+  },
+  "verified": [
+    "five real readouts forward/backward and future/image isolation",
+    "graph summary exact append and direct-path feature gradients",
+    "main upper exact initialization and forward condition/gate equivalence",
+    "gate projection/TCN gradients and validation weight summaries",
+    "old three readouts exact state and prediction equivalence to frozen third group",
+    "no new unused parameters or aliases; epoch RNG/optimizer checkpoint recovery"
+  ],
+  "unchanged_main_sources": [
+    "model/trends.py",
+    "model/spatiotemporal.py",
+    "model/follower.py",
+    "model/temporal/concat_neural.py",
+    "tools/train_trends.py",
+    "training/engine.py"
+  ],
+  "source_sha256_lf_normalized": {
+    "model/observed_popularity.py": "02f4a4c8dffa833a8a9a0b260b0b88d55a064e484b1f4ba683ed0c320301dd0b",
+    "training/observed.py": "62f289eaf79e75e44c6adf4f94a35d6edc54464a7399dcda34281d9f8fab2e1c",
+    "training/observed_config.py": "dcdbe2f34e985b5a769c4cf8872d7b9e36cbdfdb715ae8274171cf1262842c27",
+    "tools/train_observed.py": "7128346741c60421179839a529cee5d5fe7cc3a70be1b34db4a2d501f516731b",
+    "tools/launch_observed.sh": "3d60974802046738d63facfcb4127a5cae173682c54be48094fd9ecc247d0533",
+    "tests/test_observed_training.py": "54bf063ef5f06268ab36de7ec77ebc5ba3fa3614864dbd93128bf27780245448",
+    "model/trends.py": "4f4f65424dce52b9ccf301f18bfce6313fb41ef50192fa5dd14be3edf2133bd6",
+    "model/spatiotemporal.py": "b5210ec82e8382e33eda6ec0b24bd811564db36d32dec24826a9b2b517f95d07",
+    "model/follower.py": "af29504990cc34c489fe526f2ff2241b9d118a45428967c74a18d2462fc25642",
+    "model/temporal/concat_neural.py": "b59db60f28a5c9a5c1481c342d7b2244fbf7e1a150e62d0a96b4a0e8122cb6a6"
+  }
+}
