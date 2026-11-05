@@ -276,6 +276,64 @@ class ObservedNeuralTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare_inputs(changed, model, torch.device('cpu'))
 
+    def test_isolation_comparison_accepts_one_fp32_ulp_but_rejects_real_changes(self):
+        import torch
+        from training.observed import assert_prediction_isolation
+        reference = torch.tensor([0., .65], dtype=torch.float32)
+        candidate = torch.nextafter(reference, torch.full_like(reference, float('inf')))
+        check = assert_prediction_isolation(reference, candidate, 'Future-label')
+        self.assertGreater(check['max_absolute_difference'], 0)
+        self.assertLess(check['max_absolute_difference'], 1e-6)
+        for changed in (reference + 1e-3, torch.full_like(reference, float('nan'))):
+            with self.assertRaisesRegex(AssertionError, 'Future-label isolation check failed'):
+                assert_prediction_isolation(reference, changed, 'Future-label')
+
+    def test_gated_preflight_survives_repeated_forward_roundoff(self):
+        import torch
+        from unittest.mock import patch
+        from model.observed_popularity import build_observed_model
+        from training.observed import preflight
+        ds, _ = self.fixture()
+        model = build_observed_model('main_upper')
+        predict = model.predict
+        calls = 0
+        def one_ulp_after_first(**inputs):
+            nonlocal calls
+            out = predict(**inputs)
+            calls += 1
+            if calls > 1:
+                value = out['popularity']
+                out['popularity'] = torch.nextafter(value, torch.full_like(value, float('inf')))
+            return out
+        with patch.object(model, 'predict', side_effect=one_ulp_after_first):
+            result = preflight(model, ds, torch.device('cpu'))
+        self.assertEqual(result['status'], 'PREFLIGHT_PASSED')
+        self.assertGreater(result['isolation_checks']['future_labels']['max_absolute_difference'], 0)
+
+    def test_gated_preflight_still_rejects_injected_future_label_dependence(self):
+        import torch
+        from unittest.mock import patch
+        from model.observed_popularity import build_observed_model
+        from training.observed import preflight, prepare_inputs
+        ds, _ = self.fixture()
+        model = build_observed_model('main_upper')
+        predict = model.predict
+        def intentionally_leaking_inputs(batch, model, device):
+            inputs = prepare_inputs(batch, model, device)
+            inputs['_test_future_label'] = batch['targets']['future_increment'].float()
+            return inputs
+        def intentionally_leaking_prediction(**inputs):
+            target = inputs.pop('_test_future_label')
+            out = predict(**inputs)
+            out['popularity'] = out['popularity'] + .001 * target
+            return out
+        # Intentionally bypass the input contract only inside this negative
+        # test; production prepare_inputs still rejects labels unconditionally.
+        with patch('training.observed.prepare_inputs', side_effect=intentionally_leaking_inputs), \
+                patch.object(model, 'predict', side_effect=intentionally_leaking_prediction):
+            with self.assertRaisesRegex(AssertionError, 'Future-label isolation check failed'):
+                preflight(model, ds, torch.device('cpu'))
+
     def test_epoch_checkpoint_rng_and_optimizer_roundtrip(self):
         import tempfile
         import torch

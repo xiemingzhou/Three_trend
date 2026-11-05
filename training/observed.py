@@ -123,6 +123,21 @@ def evaluate(model, batches, device):
     return result, predictions
 
 
+def assert_prediction_isolation(reference, candidate, name):
+    """Allow FP32 roundoff in repeated forwards; never round predictions.
+
+    This is a preflight-only numerical comparison. Input-label rejection in
+    prepare_inputs/model.forward remains strict and independent of tolerance.
+    """
+    atol, rtol = 1e-6, 1e-6
+    try:
+        torch.testing.assert_close(reference, candidate, atol=atol, rtol=rtol)
+    except AssertionError as error:
+        raise AssertionError(f'{name} isolation check failed: {error}') from error
+    return {'atol': atol, 'rtol': rtol,
+            'max_absolute_difference': float((reference.detach().double() - candidate.detach().double()).abs().max())}
+
+
 def preflight(model, ds, device, lr=0.001, weight_decay=1e-6, clip_norm=5.):
     """Run only on a disposable model; use existing TRAIN rows, never val/test."""
     from model.utils.future_data import future_collate_fn
@@ -142,12 +157,12 @@ def preflight(model, ds, device, lr=0.001, weight_decay=1e-6, clip_norm=5.):
         altered['targets'] = {'future_bin_counts': batch['targets']['future_bin_counts'] + 97}
         altered['targets']['future_increment'] = altered['targets']['future_bin_counts'].sum(-1)
         altered['targets']['future_cumulative'] = altered['targets']['future_bin_counts'].cumsum(-1)
-        torch.testing.assert_close(base, model.predict(**prepare_inputs(altered, model, device))['popularity'],
-                                   atol=0, rtol=0)
+        isolation_checks = {'future_labels': assert_prediction_isolation(
+            base, model.predict(**prepare_inputs(altered, model, device))['popularity'], 'Future-label')}
         if not hasattr(model, 'follower'):
             altered['fans_x'].fill_(99999)
-            torch.testing.assert_close(base, model.predict(**prepare_inputs(altered, model, device))['popularity'],
-                                       atol=0, rtol=0)
+            isolation_checks['unused_follower'] = assert_prediction_isolation(
+                base, model.predict(**prepare_inputs(altered, model, device))['popularity'], 'Unused-follower')
         changed = copy.deepcopy(batch)
         images, mask = changed['model_inputs']['cascade_image_data'], changed['model_inputs']['mask_image_data']
         images[~mask.bool()] = 1e6
@@ -166,6 +181,7 @@ def preflight(model, ds, device, lr=0.001, weight_decay=1e-6, clip_norm=5.):
             raise AssertionError(f'No effective gradient in preflight group {name}')
     return {'status': 'PREFLIGHT_PASSED', 'raw_ids': batch['raw_cascade_ids'],
             'future_label_isolation': True, 'missing_image_isolation': True,
+            'isolation_checks': isolation_checks,
             'follower_executed': hasattr(model, 'follower'), 'future_ode_executed': False,
             'graph_summary_used': model.graph_summary_used, 'gating_executed': model.gating_executed,
             'observed_integral_computed': True,
