@@ -91,7 +91,7 @@ bash tools/launch_observed.sh check
 确认检查通过，图摘要、TCN和门控均执行，再单独启动：
 
 ```bash
-bash tools/launch_observed.sh train
+  bash tools/launch_observed.sh train
 ```
 
 不要在check未结束时直接启动train；建议两组串行，避免资源争用。脚本自动按读出/check或train/seed/时间建立新目录，不复用旧三组输出；统一传`--skip-test`，测试集留待固定方案后统一报告，不根据测试结果改配方。
@@ -127,3 +127,25 @@ tail -n 60 -f "${TT_RESUME}.resume.log"
 合成CPU测试覆盖五种读出的真实GNN/ConCat前反向、缺图与未来隔离、图特征准确拼接、图直达梯度、main上层参数和前向逐项等价、门控权重汇总、原三组冻结源码对照、同seed骨干初始化及检查点恢复。原有main训练入口和核心模块未改动。执行版本、结果与源码摘要见`observed_graph_validation_20261105.json`。
 
 本地检查不代表服务器真实A检查或完整训练通过。没有在服务器启动任务，也没有重新下载/预编码/预处理数据。
+
+## 7. 2026-11-06：门控组check的浮点容差修正
+
+门控组服务器截图在未来标签隔离断言处失败：2条预测中1条相差`5.960464477539063e-08`，原断言`atol=rtol=0`要求逐位相等。该差值处于FP32舍入量级；截图本身不能确定具体哪个CUDA算子产生差异，也不能据此认定发生标签泄漏。
+
+本次仅在`ablation/main-upper-direct`修正预检的重复预测比较：未来标签隔离及未执行粉丝分支的隔离使用`atol=rtol=1e-6`，不舍入、不改写预测；实际最大绝对差与容差存入`preflight.json::isolation_checks`。未来标签输入禁令、缺图检查、有效梯度检查仍保留。模型结构、损失、训练更新、评估与选模计算未修改；图拼接分支及main未更新。
+
+本地回归增加FP32单ULP差异、门控真实模型重复预测扰动，以及故意注入未来标签依赖的负向检查：舍入差可通过，明显预测依赖仍应失败。检查证据另存`observed_preflight_validation_20261106.json`；旧118项记录保留。本机没有重现158真实GPU执行，服务器仍需重新check。
+
+更新门控分支后重新运行check，脚本自动创建新目录，保留失败日志，不对失败的check目录执行resume：
+
+```bash
+git switch ablation/main-upper-direct
+git pull --ff-only origin ablation/main-upper-direct
+bash tools/launch_observed.sh check
+```
+
+确认日志`CHECK_PASSED_NOT_TRAINED`、`preflight.json`隔离差值和梯度检查正常后，再单独启动原训练命令：
+
+```bash
+bash tools/launch_observed.sh train
+```

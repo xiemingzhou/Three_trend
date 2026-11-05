@@ -1,0 +1,46 @@
+{
+  "date": "2026-11-06",
+  "branch": "ablation/main-upper-direct",
+  "scope": "synthetic CPU; no real server GPU reproduction or full training",
+  "previous_code": "8cdbb22a182fa455f2ad183575158ecbdf177092",
+  "screenshot_absolute_difference": 5.960464477539063e-08,
+  "preflight_atol": 1e-06,
+  "preflight_rtol": 1e-06,
+  "python": "3.10.21 | packaged by Anaconda, Inc. | (main, Aug 27 2026, 14:35:39) [MSC v.1942 64 bit (AMD64)]",
+  "versions": {
+    "torch": "2.7.1+cpu",
+    "torch-geometric": "2.3.1",
+    "torchdiffeq": "0.2.3",
+    "numpy": "1.26.4"
+  },
+  "full_suite": {
+    "tests": 121,
+    "seconds": 19.895,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "observed_tests": 15,
+  "new_checks": [
+    "FP32 one-ULP comparison passes; 1e-3 and NaN changes rejected",
+    "gated real-model preflight tolerates injected repeated-forward roundoff",
+    "gated preflight rejects deliberately injected future-label dependence"
+  ],
+  "unchanged_functions": [
+    "prepare_inputs",
+    "gradient_summary",
+    "train_step",
+    "evaluate"
+  ],
+  "unchanged_paths": [
+    "model/",
+    "tools/train_observed.py",
+    "tools/launch_observed.sh",
+    "training/engine.py",
+    "training/observed_config.py"
+  ],
+  "source_sha256_lf_normalized": {
+    "training/observed.py": "b4e8e3e666d88480f8b0bcda4b3f972b8572fbf0107961d4bf7d5149f2579198",
+    "tests/test_observed_training.py": "be0708423dbd4cf472626a2fa75f3b29a2a66d6a874cfd55b72b50ad497e409e"
+  }
+}
