@@ -3,9 +3,11 @@ import math
 import numbers
 
 
-BRANCH_READOUT = 'h_obs_integral_follower'
+BRANCH_READOUT = 'h_obs_integral_follower_graph'
 CHECKPOINT_SCHEMA = 'observed_popularity_training_v1'
-READOUTS = ('h_obs', 'h_obs_integral', 'h_obs_integral_follower')
+READOUTS = ('h_obs', 'h_obs_integral', 'h_obs_integral_follower',
+            'h_obs_integral_follower_graph', 'main_upper')
+FOLLOWER_READOUTS = ('h_obs_integral_follower', 'h_obs_integral_follower_graph', 'main_upper')
 
 
 def model_config(readout=BRANCH_READOUT, *, attribute_graph_direction='bidirectional',
@@ -24,7 +26,8 @@ def model_config(readout=BRANCH_READOUT, *, attribute_graph_direction='bidirecti
 
 def input_width(readout=BRANCH_READOUT):
     model_config(readout)
-    return {'h_obs': 64, 'h_obs_integral': 65, 'h_obs_integral_follower': 129}[readout]
+    return {'h_obs': 64, 'h_obs_integral': 65, 'h_obs_integral_follower': 129,
+            'h_obs_integral_follower_graph': 169, 'main_upper': 64}[readout]
 
 
 def validate_checkpoint_identity(saved, expected):

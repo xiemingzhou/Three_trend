@@ -20,17 +20,21 @@ def prepare_inputs(batch, model, device):
               else v.to(device) if torch.is_tensor(v) else copy.deepcopy(v)
               for k, v in batch['model_inputs'].items()}
     inputs.update(t0=torch.tensor([0.], device=device), t1=torch.tensor([1.], device=device))
-    if model.readout == 'h_obs_integral_follower':
+    if hasattr(model, 'follower'):
         inputs.update({k: batch[k].to(device) for k in ('fans_x', 'fans_valid', 'fans_observed')})
     return inputs
 
 
 def gradient_summary(model):
     groups = {}
-    for name, module in (('tweet_gnn', model.backbone.tweet_gnn),
+    modules = [('tweet_gnn', model.backbone.tweet_gnn),
                          ('cascade_gnn', model.backbone.cascade_gnn),
                          ('observed_concat', model.backbone.temporal_model),
-                         ('predictor', model.pred), ('follower', getattr(model, 'follower', None))):
+                         ('predictor', model.pred), ('follower', getattr(model, 'follower', None))]
+    if model.gating_executed:
+        modules.extend((('graph_projection', model.fusion.graph),
+                        ('observed_projection', model.fusion.observed), ('gate', model.fusion.gate)))
+    for name, module in modules:
         if module is None:
             continue
         parameters = list(module.parameters())
@@ -46,12 +50,23 @@ def gradient_summary(model):
 def train_step(model, batch, optimizer, device, clip_norm=5., diagnose=False):
     optimizer.zero_grad(set_to_none=True)
     out = model(**prepare_inputs(batch, model, device))
+    if diagnose and model.graph_summary_used:
+        # This pooled tensor is not an input to ConCat. Its gradient therefore
+        # diagnoses the new direct graph-summary readout path specifically.
+        out['graph_z'].retain_grad()
     loss = prediction_terms(out, batch['targets'])['pop']
     loss.backward()
     for name, p in model.named_parameters():
         if p.grad is not None and not torch.isfinite(p.grad).all():
             raise FloatingPointError(f'Nonfinite gradient: {name}')
     summary = gradient_summary(model) if diagnose else None
+    if diagnose and model.graph_summary_used:
+        feature = out['graph_z']
+        grad = feature.grad
+        summary['graph_summary_feature'] = {
+            'kind': 'feature_gradient', 'norm': float(grad.double().norm()) if grad is not None else 0.,
+            'rms': float(grad.double().square().mean().sqrt()) if grad is not None else None,
+            'gradient_missing': grad is None, 'feature_elements': feature.numel()}
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip_norm, error_if_nonfinite=True)
     optimizer.step()
     return float(loss.detach()), float(norm), summary
@@ -63,9 +78,21 @@ def evaluate(model, batches, device):
     model.eval()
     predictions = []
     total_pop, total_mae = 0., 0.
+    gate_sum = torch.zeros(3, dtype=torch.float64)
+    gate_square_sum = torch.zeros(3, dtype=torch.float64)
+    gate_min, gate_max = torch.full((3,), float('inf')), torch.full((3,), -float('inf'))
+    gate_count, gate_entropy = 0, 0.
     try:
         for batch in batches:
             out = model.predict(**prepare_inputs(batch, model, device))
+            if model.gating_executed:
+                weights = out['gate_weights'].detach().cpu().double()
+                gate_sum += weights.sum(0)
+                gate_square_sum += weights.square().sum(0)
+                gate_min = torch.minimum(gate_min, weights.min(0).values)
+                gate_max = torch.maximum(gate_max, weights.max(0).values)
+                gate_entropy += float(-(weights * weights.clamp_min(1e-30).log()).sum())
+                gate_count += len(weights)
             terms = prediction_terms(out, batch['targets'])  # Read labels only after predict.
             total_pop += float(terms['pop']) * len(batch['raw_cascade_ids'])
             true = batch['targets']['future_increment'].detach().to(out['popularity'])
@@ -83,10 +110,17 @@ def evaluate(model, batches, device):
     detailed = scalar_prediction_metrics(pred, true)
     # Preserve main's float32 batch-weighted, unrounded selection arithmetic;
     # detailed metrics additionally recompute the full split in float64.
-    return {'pop': total_pop / len(predictions), 'popularity_mae': total_mae / len(predictions),
+    result = {'pop': total_pop / len(predictions), 'popularity_mae': total_mae / len(predictions),
             'cascades': len(predictions), 'prediction_source': 'observed',
             'posterior_used': False, 'stochastic_sampling': False,
-            'mmcas': mmcas_metrics(pred, true), 'detailed': detailed}, predictions
+            'mmcas': mmcas_metrics(pred, true), 'detailed': detailed}
+    if model.gating_executed:
+        mean = gate_sum / gate_count
+        result['gate_summary'] = {
+            'branch_order': ['graph', 'observed', 'follower'], 'cascades': gate_count,
+            'mean': mean.tolist(), 'std': (gate_square_sum / gate_count - mean.square()).clamp_min(0).sqrt().tolist(),
+            'min': gate_min.tolist(), 'max': gate_max.tolist(), 'mean_entropy_nats': gate_entropy / gate_count}
+    return result, predictions
 
 
 def preflight(model, ds, device, lr=0.001, weight_decay=1e-6, clip_norm=5.):
@@ -99,6 +133,9 @@ def preflight(model, ds, device, lr=0.001, weight_decay=1e-6, clip_norm=5.):
     model.eval()
     with torch.no_grad():
         base = model.predict(**prepare_inputs(batch, model, device))['popularity']
+        if model.gating_executed:
+            weights = model.predict(**prepare_inputs(batch, model, device))['gate_weights']
+            torch.testing.assert_close(weights.sum(-1), torch.ones(len(weights), device=device))
         altered = copy.deepcopy(batch)
         # Labels and follower tensors are outside model_inputs. No-follower
         # variants must be invariant even if their sidecar values change.
@@ -130,6 +167,7 @@ def preflight(model, ds, device, lr=0.001, weight_decay=1e-6, clip_norm=5.):
     return {'status': 'PREFLIGHT_PASSED', 'raw_ids': batch['raw_cascade_ids'],
             'future_label_isolation': True, 'missing_image_isolation': True,
             'follower_executed': hasattr(model, 'follower'), 'future_ode_executed': False,
+            'graph_summary_used': model.graph_summary_used, 'gating_executed': model.gating_executed,
             'observed_integral_computed': True,
             'observed_energy_regularization_active': model.backbone.temporal_model.ode_solver.energy_regularization > 0,
             'gradients': all_gradients, 'training_model_discarded_after_check': True}

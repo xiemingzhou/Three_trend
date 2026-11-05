@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
-from training.observed_config import (BRANCH_READOUT, CHECKPOINT_SCHEMA, READOUTS,
+from training.observed_config import (BRANCH_READOUT, CHECKPOINT_SCHEMA, READOUTS, FOLLOWER_READOUTS,
                                       input_width, model_config, validate_checkpoint_identity)
 from tools.train_observed import parse_args
 
@@ -17,10 +17,10 @@ HAS_RUNTIME = all(importlib.util.find_spec(name) is not None
 
 
 class ObservedConfigTests(unittest.TestCase):
-    def test_branch_default_and_three_distinct_checkpoint_identities(self):
+    def test_branch_default_and_distinct_checkpoint_identities(self):
         self.assertIn(BRANCH_READOUT, READOUTS)
         self.assertEqual(model_config()['readout'], BRANCH_READOUT)
-        self.assertEqual([input_width(mode) for mode in READOUTS], [64, 65, 129])
+        self.assertEqual([input_width(mode) for mode in READOUTS], [64, 65, 129, 169, 64])
         for mode in READOUTS:
             expected = {'checkpoint_schema': CHECKPOINT_SCHEMA, 'model_config': model_config(mode),
                         'data_identity': {'raw': 'frozen'}, 'training_config': {'seed': 7}}
@@ -99,7 +99,7 @@ class ObservedNeuralTests(unittest.TestCase):
 
         return Dataset(), future_collate_fn(items)
 
-    def test_all_three_real_models_forward_backward_and_isolation(self):
+    def test_all_real_models_forward_backward_and_isolation(self):
         import torch
         from model.observed_popularity import build_observed_model
         from training.observed import preflight
@@ -110,13 +110,16 @@ class ObservedNeuralTests(unittest.TestCase):
                 model = build_observed_model(mode)
                 self.assertEqual(model.pred.linear1.in_features, input_width(mode))
                 self.assertEqual((model.pred.linear1.out_features, model.pred.linear2.out_features), (128, 64))
-                self.assertEqual(hasattr(model, 'follower'), mode.endswith('_follower'))
+                self.assertEqual(hasattr(model, 'follower'), mode in FOLLOWER_READOUTS)
                 self.assertFalse(hasattr(model.backbone, 'pred'))
                 self.assertFalse(any(token in name for name, _ in model.named_modules()
-                                     for token in ('prior_distribution', 'post_distribution', 'fusion', 'curve_encoder')))
+                                     for token in ('prior_distribution', 'post_distribution', 'curve_encoder', 'future_ode')))
+                self.assertEqual(hasattr(model, 'fusion'), mode == 'main_upper')
                 result = preflight(model, ds, torch.device('cpu'))
                 self.assertEqual(result['status'], 'PREFLIGHT_PASSED')
                 self.assertTrue(result['observed_energy_regularization_active'])
+                if model.graph_summary_used:
+                    self.assertGreater(result['gradients'][0]['graph_summary_feature']['norm'], 0)
 
     def test_same_seed_keeps_backbone_initialization_identical(self):
         import torch
@@ -128,6 +131,84 @@ class ObservedNeuralTests(unittest.TestCase):
         for key, expected in states[0].items():
             for state in states[1:]:
                 torch.testing.assert_close(state[key], expected, atol=0, rtol=0)
+
+    def test_main_upper_reuses_main_encoder_weights_and_computation_exactly(self):
+        import torch
+        from model.observed_popularity import build_observed_model
+        from model.trends import build_upper_encoder
+        from training.observed import prepare_inputs, train_step, evaluate
+        _, batch = self.fixture()
+        torch.manual_seed(7)
+        reference = build_upper_encoder(include_follower=True).eval()
+        torch.manual_seed(7)
+        direct = build_observed_model('main_upper').eval()
+        expected = {k: v for k, v in reference.state_dict().items() if not k.startswith('backbone.pred.')}
+        self.assertEqual(set(direct.upper.state_dict()), set(expected))
+        for key, value in direct.upper.state_dict().items():
+            torch.testing.assert_close(value, expected[key], atol=0, rtol=0)
+        with torch.no_grad():
+            inputs = prepare_inputs(batch, direct, torch.device('cpu'))
+            original = reference(**copy.deepcopy(inputs), cascade_label_data=None)
+            actual = direct(**copy.deepcopy(inputs))
+            for key in ('condition', 'gate_weights', 'graph_z', 'h_obs', 'interval_integrals'):
+                torch.testing.assert_close(actual[key], original[key], atol=0, rtol=0)
+            torch.testing.assert_close(actual['popularity'], direct.pred(original['condition']).squeeze(-1))
+        metrics, _ = evaluate(direct, [batch], torch.device('cpu'))
+        summary = metrics['gate_summary']
+        self.assertEqual(summary['branch_order'], ['graph', 'observed', 'follower'])
+        self.assertEqual(summary['cascades'], 2)
+        torch.testing.assert_close(torch.tensor(summary['mean']), actual['gate_weights'].double().mean(0).float())
+        optimizer = torch.optim.AdamW(direct.parameters(), lr=.001)
+        direct.train()
+        _, _, gradients = train_step(direct, batch, optimizer, torch.device('cpu'), diagnose=True)
+        for key in ('graph_projection', 'observed_projection', 'gate', 'graph_summary_feature', 'follower'):
+            self.assertGreater(gradients[key]['norm'], 0, key)
+
+    def test_original_three_readouts_unchanged_against_frozen_third_branch(self):
+        import subprocess
+        import types
+        import torch
+        from model.observed_popularity import build_observed_model
+        from training.observed import prepare_inputs
+        source = subprocess.check_output(['git', 'show', '5c88d9b:model/observed_popularity.py'],
+                                         cwd=Path(__file__).resolve().parents[1], text=True, encoding='utf-8')
+        legacy = types.ModuleType('legacy_observed_readout')
+        legacy.__package__ = 'model'
+        exec(compile(source, '<frozen observed model>', 'exec'), legacy.__dict__)
+        _, batch = self.fixture()
+        for mode in READOUTS[:3]:
+            torch.manual_seed(7)
+            old = legacy.build_observed_model(mode).eval()
+            torch.manual_seed(7)
+            new = build_observed_model(mode).eval()
+            self.assertEqual(set(old.state_dict()), set(new.state_dict()))
+            for key in old.state_dict():
+                torch.testing.assert_close(old.state_dict()[key], new.state_dict()[key], atol=0, rtol=0)
+            with torch.no_grad():
+                inputs = prepare_inputs(batch, new, torch.device('cpu'))
+                torch.testing.assert_close(old(**copy.deepcopy(inputs))['popularity'],
+                                           new(**copy.deepcopy(inputs))['popularity'], atol=0, rtol=0)
+
+    def test_new_readouts_have_no_unexecuted_head_or_new_parameter_aliases(self):
+        import torch
+        from model.observed_popularity import build_observed_model
+        from training.observed import train_step
+        _, batch = self.fixture()
+        def aliases(model):
+            names = {}
+            for name, parameter in model.named_parameters(remove_duplicate=False):
+                names.setdefault(id(parameter), []).append(name.removeprefix('upper.'))
+            return {frozenset(group) for group in names.values() if len(group) > 1}
+        # ConCat already registers shared dynamics through multiple paths.
+        # Preserve these original aliases; reject any new wrapper duplication.
+        original_aliases = aliases(build_observed_model('h_obs_integral_follower'))
+        for mode in READOUTS[3:]:
+            model = build_observed_model(mode).train()
+            optimizer = torch.optim.AdamW(model.parameters(), lr=.001)
+            train_step(model, batch, optimizer, torch.device('cpu'))
+            self.assertFalse([name for name, p in model.named_parameters() if p.grad is None])
+            self.assertFalse([key for key in model.state_dict() if 'backbone.pred.' in key])
+            self.assertEqual(aliases(model), original_aliases)
 
     def test_readout_concatenates_exact_features_and_baseline_ignores_integral(self):
         import torch
@@ -141,14 +222,15 @@ class ObservedNeuralTests(unittest.TestCase):
                 self.pred = Predictor(64)
                 self.h = torch.randn(2, 64)
                 self.integral = torch.tensor([[0.], [3.]])
+                self.graph = torch.randn(2, 40)
 
             def encode_observed(self, **kwargs):
                 assert kwargs['cascade_label_data'] is None
-                return {'h_obs': self.h, 'interval_integrals': self.integral}
+                return {'h_obs': self.h, 'interval_integrals': self.integral, 'graph_z': self.graph}
 
-        for mode in READOUTS:
+        for mode in READOUTS[:-1]:
             model = ObservedPopularityModel(Backbone(), mode)
-            extra = {} if mode != READOUTS[-1] else {'fans_x': torch.ones(2, 6, 3),
+            extra = {} if mode not in FOLLOWER_READOUTS else {'fans_x': torch.ones(2, 6, 3),
                        'fans_valid': torch.ones(2, 6, dtype=torch.bool), 'fans_observed': torch.ones(2, dtype=torch.bool)}
             captured = []
             hook = model.pred.linear1.register_forward_pre_hook(lambda module, args: captured.append(args[0].detach()))
@@ -160,9 +242,13 @@ class ObservedNeuralTests(unittest.TestCase):
             else:
                 model.backbone.integral.fill_(999)
                 torch.testing.assert_close(first, model()['popularity'], atol=0, rtol=0)
+            if model.graph_summary_used:
+                torch.testing.assert_close(captured[0][:, 129:], model.backbone.graph, atol=0, rtol=0)
+                torch.testing.assert_close(captured[0][:, 65:129], model.follower(**{
+                    'x': extra['fans_x'], 'valid': extra['fans_valid'], 'observed': extra['fans_observed']}))
             with self.assertRaises(TypeError):
                 model(target_bins=torch.ones(2, 7), **extra)
-            if mode != READOUTS[-1]:
+            if mode not in FOLLOWER_READOUTS:
                 with self.assertRaises(TypeError):
                     model(fans_x=torch.ones(2, 6, 3))
 
