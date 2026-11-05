@@ -1,8 +1,8 @@
 {
   "date": "2026-11-05",
   "scope": "synthetic CPU regression; not real Twitter A or server training",
-  "branch": "ablation/h-obs-integral-follower-graph",
-  "branch_readout": "h_obs_integral_follower_graph",
+  "branch": "ablation/main-upper-direct",
+  "branch_readout": "main_upper",
   "main_reference": "e7b1985f9e08d128adab7aaf2003917f4f11d42f",
   "third_group_reference": "5c88d9ba79f7744d38572d8106142ef306390712",
   "python": "3.10.21 | packaged by Anaconda, Inc. | (main, Aug 27 2026, 14:35:39) [MSC v.1942 64 bit (AMD64)]",
@@ -14,7 +14,7 @@
   },
   "full_suite": {
     "tests": 118,
-    "seconds": 18.522,
+    "seconds": 18.27,
     "failures": 0,
     "errors": 0,
     "skipped": 0
@@ -43,7 +43,7 @@
   "source_sha256_lf_normalized": {
     "model/observed_popularity.py": "02f4a4c8dffa833a8a9a0b260b0b88d55a064e484b1f4ba683ed0c320301dd0b",
     "training/observed.py": "62f289eaf79e75e44c6adf4f94a35d6edc54464a7399dcda34281d9f8fab2e1c",
-    "training/observed_config.py": "dcdbe2f34e985b5a769c4cf8872d7b9e36cbdfdb715ae8274171cf1262842c27",
+    "training/observed_config.py": "4c16520feb780ed1058e39f836995d01166323a72b86fba03d2578de18b43a54",
     "tools/train_observed.py": "7128346741c60421179839a529cee5d5fe7cc3a70be1b34db4a2d501f516731b",
     "tools/launch_observed.sh": "3d60974802046738d63facfcb4127a5cae173682c54be48094fd9ecc247d0533",
     "tests/test_observed_training.py": "54bf063ef5f06268ab36de7ec77ebc5ba3fa3614864dbd93128bf27780245448",
