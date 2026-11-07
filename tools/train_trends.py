@@ -20,6 +20,8 @@ from training.config import (ObjectiveWeights, model_config, normalize_model_con
                              DEFAULT_OBSERVED_OTREG_STRENGTH)
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
                               train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
+from training.protocol import (PROTOCOLS, resolve_protocol, UpdateSchedule, build_optimizer,
+                                validate_optimizer, restore_schedule, checkpoint_protocol)
 
 
 def save_checkpoint(path, payload):
@@ -38,9 +40,10 @@ def main():
     parser.add_argument('--max-seq', type=int, default=100)
     parser.add_argument('--epochs', type=int, default=2, help='Total desired epochs, including resumed epochs')
     parser.add_argument('--batch-size', type=int, default=2)
-    parser.add_argument('--lr', type=float, default=1e-3)
+    parser.add_argument('--training-protocol', choices=PROTOCOLS, default='legacy_fixed')
+    parser.add_argument('--lr', type=float, help='Protocol default: legacy 0.001; VNOIP cosine 0.002')
     parser.add_argument('--weight-decay', type=float, default=1e-6)
-    parser.add_argument('--clip-norm', type=float, default=5.)
+    parser.add_argument('--clip-norm', type=float, help='0 disables clipping; default legacy 5, VNOIP 0')
     parser.add_argument('--patience', type=int, default=10)
     parser.add_argument('--seed', type=int, default=7)
     parser.add_argument('--device', default='cpu')
@@ -57,12 +60,18 @@ def main():
     for name, value in ObjectiveWeights().to_dict().items():
         parser.add_argument('--' + name.replace('_', '-'), type=float, default=value)
     args = parser.parse_args()
+    try:
+        protocol = resolve_protocol(args.training_protocol, lr=args.lr, clip_norm=args.clip_norm,
+                                     weight_decay=args.weight_decay)
+    except ValueError as error:
+        parser.error(str(error))
+    args.lr, args.clip_norm = protocol['lr'], protocol['clip_norm']
     if (min(args.epochs, args.batch_size, args.max_seq, args.patience) < 1 or args.log_every < 0
             or args.seed < 0 or not math.isfinite(args.lr) or args.lr <= 0
             or not math.isfinite(args.weight_decay) or args.weight_decay < 0
-            or not math.isfinite(args.clip_norm) or args.clip_norm <= 0
+            or not math.isfinite(args.clip_norm) or args.clip_norm < 0
             or not math.isfinite(args.observed_otreg_strength) or args.observed_otreg_strength < 0):
-        parser.error('Require positive counts/lr/clip, nonnegative finite decay/seed/observed regularization')
+        parser.error('Require positive counts/lr, nonnegative finite clip/decay/seed/observed regularization')
     weights = ObjectiveWeights(**{name: getattr(args, name) for name in ObjectiveWeights().to_dict()})
     seed_all(args.seed)
     device = torch.device(args.device)
@@ -93,11 +102,16 @@ def main():
                         future_ode_atol=args.future_ode_atol,
                         attribute_graph_direction=args.attribute_graph_direction,
                         observed_otreg_strength=args.observed_otreg_strength)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    optimizer = build_optimizer(model, protocol)
+    steps_per_epoch = (len(train_ds) + args.batch_size - 1) // args.batch_size
+    schedule = UpdateSchedule(protocol, args.epochs * steps_per_epoch
+                              if protocol['name'] == 'vnoip_cosine' else None)
     generator = torch.Generator().manual_seed(args.seed)
     first_epoch, best_epoch, best_pop, stale, history = 0, -1, float('inf'), 0, []
     if args.resume:
         saved = load_training_checkpoint(args.resume, device)
+        if checkpoint_protocol(saved) != protocol:
+            raise ValueError('Resume training protocol differs; use its original protocol/options or a new output')
         saved_model_config = normalize_model_config(saved['model_config'])
         if saved_model_config != resolved_model_config:
             raise ValueError(
@@ -109,6 +123,7 @@ def main():
                 or saved['task_config'] != task or saved['data_identity'] != identity
                 or saved['objective_weights'] != weights.to_dict() or saved['training_config'] != training_config):
             raise ValueError('Resume route/task/data/model/optimizer settings differ from checkpoint')
+        restore_schedule(saved, protocol, schedule, steps_per_epoch)
         output = args.resume.resolve().parent
         if args.output is not None and args.output.resolve() != output:
             raise ValueError('Resume must use its original output directory')
@@ -116,6 +131,8 @@ def main():
             raise ValueError('Resume requires the original best.pth alongside last.pth')
         model.load_state_dict(saved['state_dict'], strict=True)
         optimizer.load_state_dict(saved['optimizer_state_dict'])
+        validate_optimizer(model, optimizer, protocol,
+                           expected_lr=schedule.last_lr if schedule.completed_steps else protocol['lr'])
         first_epoch = saved['epoch'] + 1
         best_epoch, best_pop, stale, history = saved['best_epoch'], saved['best_pop'], saved['stale'], saved['history']
         if args.epochs <= first_epoch:
@@ -131,11 +148,17 @@ def main():
         initialize_on_training(model, args.route, train_ds, device)
     train_batches = loader(train_ds, args.batch_size, shuffle=True, generator=generator)
     valid_batches = loader(valid_ds, args.batch_size)
+    if len(train_batches) != steps_per_epoch:
+        raise ValueError('Training loader length differs from the frozen update budget')
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     run_info = {'route': args.route, 'task_config': task, 'source': index.source,
                 'model_config': resolved_model_config,
                 'model_dtype': str(next(model.parameters()).dtype),
                 'data_identity': identity, 'training_config': training_config,
+                'training_protocol': protocol, 'planned_epochs': args.epochs,
+                'planned_optimizer_steps': args.epochs * steps_per_epoch,
+                'initial_optimizer_summary': validate_optimizer(model, optimizer, protocol),
+                'initial_scheduler_state': schedule.state_dict(),
                 'objective_weights': weights.to_dict(), 'commit': commit,
                 'resume': str(args.resume) if args.resume else None, 'device': str(device),
                 'torch': torch.__version__, 'tpp_enabled': False,
@@ -151,9 +174,11 @@ def main():
         started = time.perf_counter()
         model.train()
         running, seen, steps = {}, 0, 0
+        learning_rates = []
         for step, batch in enumerate(train_batches, 1):
             try:
-                terms, grad_norm = train_step(model, args.route, batch, optimizer, device, weights, args.clip_norm)
+                terms, grad_norm = train_step(model, args.route, batch, optimizer, device, weights,
+                                              args.clip_norm, schedule=schedule)
             except CumulativeODEError as error:
                 print(f'ODE_FAILURE epoch={epoch} step={step}: {error}', flush=True)
                 try:
@@ -164,13 +189,15 @@ def main():
                     print(f'Could not persist ODE diagnostic: {save_error}', flush=True)
                 raise
             b = len(batch['raw_cascade_ids'])
+            learning_rates.append(schedule.last_lr)
             for name, value in terms.items():
                 running[name] = running.get(name, 0.) + value * b
             seen, steps = seen + b, steps + 1
             if args.log_every and (step == 1 or step % args.log_every == 0 or step == len(train_batches)):
                 print(f'TRAIN epoch={epoch} step={step}/{len(train_batches)} '
                       f'samples={seen}/{len(train_ds)} elapsed={time.perf_counter()-started:.1f}s '
-                      f'objective={terms["objective"]:.6g}', flush=True)
+                      f'objective={terms["objective"]:.6g} global_step={schedule.completed_steps} '
+                      f'lr={schedule.last_lr:.12g}', flush=True)
         validation, _ = evaluate(model, args.route, valid_batches, device, args.seed)
         improved = validation['pop'] < best_pop
         if improved:
@@ -180,6 +207,9 @@ def main():
         row = {'epoch': epoch, 'optimizer_steps': steps,
                'train': {name: value / seen for name, value in running.items()},
                'validation': validation, 'best_epoch': best_epoch, 'best_validation_pop': best_pop,
+               'global_step': schedule.completed_steps,
+               'learning_rate': {'first': learning_rates[0], 'last': learning_rates[-1],
+                                 'min': min(learning_rates), 'max': max(learning_rates)},
                'last_preclip_gradient_norm': grad_norm, 'seconds': time.perf_counter() - started}
         history.append(row)
         with (output / 'history.jsonl').open('a', encoding='utf-8') as handle:
@@ -188,6 +218,8 @@ def main():
                                       checkpoint_kind='epoch_training',
                                       epoch=epoch, best_epoch=best_epoch, best_pop=best_pop, stale=stale,
                                       history=history, data_identity=identity, training_config=training_config,
+                                      training_protocol=protocol, scheduler_state=schedule.state_dict(),
+                                      global_step=schedule.completed_steps,
                                       commit=commit)
         if improved:
             save_checkpoint(output / 'best.pth', payload)
@@ -199,6 +231,7 @@ def main():
     best = load_training_checkpoint(output / 'best.pth', device)
     if (best['route'] != args.route or best['data_identity'] != identity or best['task_config'] != task
             or normalize_model_config(best['model_config']) != resolved_model_config
+            or checkpoint_protocol(best) != protocol
             or best['best_epoch'] != best_epoch or best['best_pop'] != best_pop):
         raise ValueError('Best checkpoint metadata differs from the validation selection')
     model.load_state_dict(best['state_dict'], strict=True)
@@ -208,6 +241,8 @@ def main():
         test_metrics, predictions = evaluate(model, args.route, loader(test_ds, args.batch_size), device, args.seed)
         (output / 'test_predictions.json').write_text(json.dumps(predictions, ensure_ascii=False, indent=2), encoding='utf-8')
     report = {**run_info, 'status': 'COMPLETE', 'task_training': True, 'real_target_supervision_performed': True,
+              'global_step': schedule.completed_steps, 'final_scheduler_state': schedule.state_dict(),
+              'final_optimizer_summary': validate_optimizer(model, optimizer, protocol),
               'completed_epochs': history[-1]['epoch'] + 1, 'best_epoch': best_epoch,
               'best_validation_pop': best_pop, 'test': test_metrics,
               'selection_metric': 'validation prior-only unrounded log2 popularity MSLE',

@@ -17,6 +17,7 @@ from .config import (CHECKPOINT_SCHEMA, model_config,
                      DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                      DEFAULT_OBSERVED_OTREG_STRENGTH)
 from .metrics import mmcas_metrics
+from .protocol import COSINE_CHECKPOINT_SCHEMA, checkpoint_protocol
 
 
 def seed_all(seed):
@@ -99,15 +100,26 @@ def train_forward(model, route, batch, device, weights, prior_noise=None, poster
     return generated, task_objective(route, generated, batch['targets'], weights)
 
 
-def train_step(model, route, batch, optimizer, device, weights, clip_norm=5.):
+def train_step(model, route, batch, optimizer, device, weights, clip_norm=5., schedule=None):
     optimizer.zero_grad(set_to_none=True)
     generated, losses = train_forward(model, route, batch, device, weights)
     losses['objective'].backward()
     for name, parameter in model.named_parameters():
         if parameter.grad is not None and not torch.isfinite(parameter.grad).all():
             raise FloatingPointError(f'Nonfinite gradient: {name}')
-    norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip_norm, error_if_nonfinite=True)
+    if clip_norm == 0:
+        gradients = [p.grad.detach() for p in model.parameters() if p.grad is not None]
+        norm = (torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(g, 2) for g in gradients]), 2)
+                if gradients else torch.zeros((), device=device))
+        if not torch.isfinite(norm):
+            raise FloatingPointError('Nonfinite total gradient norm')
+    else:
+        norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip_norm, error_if_nonfinite=True)
+    if schedule is not None:
+        schedule.before_step(optimizer)
     optimizer.step()
+    if schedule is not None:
+        schedule.after_step()
     return {name: float(value.detach()) for name, value in losses.items()}, float(norm)
 
 
@@ -190,7 +202,9 @@ def checkpoint_payload(model, optimizer, route, task, source, weights, generator
     temporal = getattr(backbone, 'temporal_model', None)
     solver = getattr(temporal, 'ode_solver', None)
     strength = getattr(solver, 'energy_regularization', DEFAULT_OBSERVED_OTREG_STRENGTH)
-    return {'checkpoint_schema': CHECKPOINT_SCHEMA, 'route': route,
+    protocol = metadata.get('training_protocol', {})
+    schema = COSINE_CHECKPOINT_SCHEMA if protocol.get('name') == 'vnoip_cosine' else CHECKPOINT_SCHEMA
+    payload = {'checkpoint_schema': schema, 'route': route,
             'model_config': model_config(route, task, future_ode_rtol=model.head.rtol,
                                          future_ode_atol=model.head.atol,
                                          attribute_graph_direction=graph_direction,
@@ -199,10 +213,11 @@ def checkpoint_payload(model, optimizer, route, task, source, weights, generator
             'objective_weights': weights.to_dict(), 'state_dict': model.state_dict(),
             'optimizer_state_dict': optimizer.state_dict(), 'device': str(device),
             'rng_state': capture_rng(generator, device), **metadata}
+    checkpoint_protocol(payload)
+    return payload
 
 
 def load_training_checkpoint(path, device):
     saved = torch.load(path, map_location=device, weights_only=True)
-    if saved.get('checkpoint_schema') != CHECKPOINT_SCHEMA:
-        raise ValueError('Incompatible checkpoint schema: require scalar-popularity training v2')
+    checkpoint_protocol(saved)
     return saved

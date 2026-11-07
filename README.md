@@ -1,5 +1,7 @@
 # Three_trend
 
+2026-11-07：`feat/vnoip-training-protocol`为完整变分路线新增`--training-protocol legacy_fixed|vnoip_cosine`，默认保留旧协议；新协议采用来源betas=(0.9,0.98)、LR0.002、0 warmup逐更新cosine、默认关闭裁剪。首轮固定3h/24h、50轮、patience10，不改模型／损失或接TPP。新cosine使用v3检查点，旧v2只按旧固定LR恢复；来源审查、验证边界及nohup命令见[训练协议对齐说明](docs/vnoip_training_protocol_20261107.md)。
+
 2026-11-04：观测ConCat ODE能量正则新增`--observed-otreg-strength`参数，默认0.1保留历史行为；与MMCas系数对照时显式传0.0001。实际值写入运行／检查点，旧缺字段按0.1恢复，改变系数需独立新训练。观测容差仍为1e-6，其他损失、图方向和未来精度不变；后台命令见[观测ODE正则参数说明](docs/observed_ode_regularization.md)。
 
 2026-11-03：按用户要求，将此前的双向属性图代码及说明单独cherry-pick到main。一级帖内属性图默认补齐外围到中心的反向边，二级级联图、ConCat、粉丝TCN和三路融合保持原样；历史检查点按单向解释，现有预编码缓存可复用。先验最终标量直接监督及其额外诊断仍保留在`feat/prior-popularity-supervision`分支，本次main未引入；main的后台运行与兼容规则见[双向属性图说明](docs/bidirectional_attribute_graph.md)。
