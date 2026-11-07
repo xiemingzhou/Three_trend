@@ -61,6 +61,17 @@ def check_config(config):
             and model['observed_otreg_strength'] == .1, 'Unexpected protocol or encoder configuration')
 
 
+def baseline_check(torch_sum, count, float64_msle, replay_msle, stage_max, replay_close):
+    actual = torch_sum / count
+    difference = abs(actual - EXPECTED_MSLE)
+    return {'complete_validation': count == 3696, 'cascades': count, 'expected': EXPECTED_MSLE,
+            'actual': actual, 'absolute_difference': difference,
+            'float64_recomputed_msle': float64_msle, 'replayed_float64_msle': replay_msle,
+            'metric': 'production predict + sample-weighted torch MSLE',
+            'stage_max_abs_difference': stage_max, 'same_c_replay_close': replay_close,
+            'atol': 1e-5, 'passed': difference <= 1e-5 if count == 3696 else None}
+
+
 def fresh_output(output, run_dir):
     output, run_dir = Path(output).resolve(), Path(run_dir).resolve()
     require(output != run_dir and run_dir not in output.parents, 'Output must be outside the input run directory')
@@ -78,6 +89,55 @@ def synchronized_call(device, function):
     if device.type == 'cuda':
         torch.cuda.synchronize(device)
     return value, time.perf_counter() - started
+
+
+def reference_baseline(model, inputs, ids, device):
+    """Use the production predict entrypoint once; replay the head on its exact c."""
+    from training.engine import fixed_prior_noise
+    dtype = next(model.parameters()).dtype
+    noise = fixed_prior_noise(ids, model.head.latent_hidden, 7, device, dtype=dtype)
+    original, original_seconds = synchronized_call(device, lambda: model.predict(**inputs, noise=noise))
+    require(original['prediction_source'] == 'prior', 'Reference predict did not use prior')
+    c = original['condition']
+    prior, _ = model.head._context(c, inputs['observed_curve'], inputs['observed_valid'])
+    def decode():
+        path = model.head._solve(model.head._sample(prior, noise))
+        return path, model.head.readout(c, path['log_cumulative'])
+    (path, replay), decode_seconds = synchronized_call(device, decode)
+    comparisons = {'popularity': (original['popularity'], replay),
+                   'prior_mu': (original['prior_mu'], prior.loc),
+                   'prior_scale': (original['prior_scale'], prior.scale),
+                   'log_cumulative': (original['log_cumulative'], path['log_cumulative']),
+                   'latent_trajectory': (original['latent_trajectory'], path['latent_trajectory'])}
+    deltas = {name: (a - b).reshape(len(ids), -1).abs().max(1).values for name, (a, b) in comparisons.items()}
+    return original, replay, noise, deltas, original_seconds, decode_seconds
+
+
+def runtime_environment(device):
+    import os
+    import platform
+    import torch
+    from importlib.metadata import version, PackageNotFoundError
+    packages = {}
+    for package in ('torch', 'torch-geometric', 'torchdiffeq', 'numpy', 'scikit-learn'):
+        try:
+            packages[package] = version(package)
+        except PackageNotFoundError:
+            packages[package] = None
+    result = {'python': platform.python_version(), 'packages': packages,
+              'cuda_runtime': torch.version.cuda, 'cudnn': torch.backends.cudnn.version(),
+              'float32_matmul_precision': torch.get_float32_matmul_precision(),
+              'matmul_allow_tf32': torch.backends.cuda.matmul.allow_tf32,
+              'cudnn_allow_tf32': torch.backends.cudnn.allow_tf32,
+              'cudnn_benchmark': torch.backends.cudnn.benchmark,
+              'cudnn_deterministic': torch.backends.cudnn.deterministic,
+              'deterministic_algorithms': torch.are_deterministic_algorithms_enabled(),
+              'threads': torch.get_num_threads(),
+              'environment': {k: os.environ.get(k) for k in ('CUDA_VISIBLE_DEVICES', 'CUDA_DEVICE_ORDER',
+                  'CUBLAS_WORKSPACE_CONFIG', 'NVIDIA_TF32_OVERRIDE', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS')}}
+    if device.type == 'cuda':
+        result.update(gpu_name=torch.cuda.get_device_name(device), gpu_capability=list(torch.cuda.get_device_capability(device)))
+    return result
 
 
 def band(n):
@@ -449,14 +509,14 @@ def aggregate(rows):
 
 
 def full_diagnostics(args, config, sidecar, report):
-    import copy
     import torch
     from types import SimpleNamespace
     from data_processing.future_labels import FutureLabelIndex
     from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
     from training.engine import (build_model, dataset, loader, load_training_checkpoint,
-                                 prepare_inputs, fixed_prior_noise, seed_all)
+                                 prepare_inputs, seed_all)
     from training.metrics import scalar_prediction_metrics
+    from model.objectives import prediction_terms
     protected = ['model', 'training', 'data_processing', 'gen_emb.py', 'tools/train_trends.py']
     diff = subprocess.run(['git', 'diff', BASE_COMMIT, '--', *protected], cwd=ROOT,
                           capture_output=True, text=True, check=True).stdout
@@ -487,46 +547,58 @@ def full_diagnostics(args, config, sidecar, report):
     require(len(ds) == 3696, 'Unexpected validation coverage')
     report['lengths']['full_validation'] = length_summary(ds.base.rows)
     report['device'], report['torch'] = str(device), torch.__version__
+    report['runtime_environment'] = runtime_environment(device)
     report['checkpoint_loaded'] = True
     report['raw_source_verification'] = 'source metadata only; raw file was not reread'
-    cached, seen, predictions, targets = [], [], [], []
+    cached, seen, predictions, replay_predictions, targets = [], [], [], [], []
+    original_torch_msle_sum = 0.
+    replay_parity, stage_max = True, {}
     baseline_started = time.perf_counter()
-    with torch.no_grad(), FrozenModel(model, report, before):
+    with torch.no_grad(), FrozenModel(model, report, before), (args.output / 'baseline_predictions.jsonl').open('w', encoding='utf-8') as baseline_file:
         for step, batch in enumerate(loader(ds, 64), 1):
             if args.max_batches and step > args.max_batches:
                 break
             report['progress'] = {'stage': 'baseline', 'batch': step, 'raw_cascade_ids': batch['raw_cascade_ids']}
             inputs = prepare_inputs(batch, 'variational', device)
-            curve, valid = inputs.pop('observed_curve'), inputs.pop('observed_valid')
-            c, encode_seconds = synchronized_call(device, lambda: model.encode_context(copy.deepcopy(inputs))['condition'])
             ids = batch['raw_cascade_ids']
-            noise = fixed_prior_noise(ids, model.head.latent_hidden, 7, device, dtype=c.dtype)
-            prior, _ = model.head._context(c, curve, valid)
-            def decode_baseline():
-                path = model.head._solve(model.head._sample(prior, noise))
-                return model.head.readout(c, path['log_cumulative'])
-            baseline, decode_seconds = synchronized_call(device, decode_baseline)
+            original, replay, noise, deltas, predict_seconds, decode_seconds = reference_baseline(model, inputs, ids, device)
+            c, curve, valid = original['condition'], inputs['observed_curve'], inputs['observed_valid']
+            baseline = original['popularity']
             values = baseline.cpu().tolist()
             true = batch['targets']['future_increment'].tolist()
+            original_torch_msle_sum += float(prediction_terms(original, batch['targets'])['pop']) * len(ids)
+            replay_parity = replay_parity and bool(torch.isclose(baseline, replay, atol=1e-6, rtol=1e-5).all())
+            for name, delta in deltas.items():
+                stage_max[name] = max(stage_max.get(name, 0), float(delta.max()))
+            for i, cid in enumerate(ids):
+                baseline_file.write(json.dumps({'raw_cascade_id': cid, 'batch': step,
+                    'popularity': values[i], 'replayed_popularity': float(replay[i]),
+                    'target_popularity': true[i], 'stage_max_abs_difference': {k: float(v[i]) for k, v in deltas.items()}},
+                    ensure_ascii=False, allow_nan=False) + '\n')
+            baseline_file.flush()
             cached.append({'ids': ids, 'c': c.cpu(), 'curve': curve.cpu(), 'valid': valid.cpu(),
                            'bins': batch['targets']['future_bin_counts'].cpu(),
                            'observed': torch.tensor([length_info(row)[0] for row in batch['follower_rows']], dtype=torch.int64),
                            'noise': noise.cpu(), 'baseline': baseline.cpu(), 'targets': true,
                            'baseline_decode_seconds': decode_seconds})
-            report.setdefault('timing', {})['shared_encoder_seconds'] = report.get('timing', {}).get('shared_encoder_seconds', 0) + encode_seconds
+            report.setdefault('timing', {})['original_predict_seconds'] = report.get('timing', {}).get('original_predict_seconds', 0) + predict_seconds
             seen.extend(ids)
             predictions.extend(values)
+            replay_predictions.extend(replay.cpu().tolist())
             targets.extend(true)
             print(f'BASELINE batch={step}/58 samples={len(seen)} elapsed={time.perf_counter()-baseline_started:.1f}s', flush=True)
         require(len(seen) == len(set(seen)), 'Duplicate validation ID')
         complete = len(seen) == len(ds)
         metrics = scalar_prediction_metrics(predictions, targets)
-        difference = abs(metrics['log2']['msle'] - EXPECTED_MSLE)
-        report['baseline_check'] = {'complete_validation': complete, 'cascades': len(seen), 'expected': EXPECTED_MSLE,
-                                    'actual': metrics['log2']['msle'], 'absolute_difference': difference,
-                                    'atol': 1e-5, 'passed': difference <= 1e-5 if complete else None}
+        report['baseline_check'] = baseline_check(original_torch_msle_sum, len(seen), metrics['log2']['msle'],
+            scalar_prediction_metrics(replay_predictions, targets)['log2']['msle'], stage_max, replay_parity)
         dump(args.output / 'report.json', report)
-        require(not complete or difference <= 1e-5, 'BASELINE_MISMATCH: stop before interpreting interventions')
+        require(not complete or report['baseline_check']['passed'], 'BASELINE_MISMATCH: stop before interpreting interventions')
+        require(replay_parity, 'REFERENCE_REPLAY_MISMATCH: same-c head replay differs from production predict')
+        if args.baseline_only:
+            report['status'] = 'BASELINE_ONLY' if complete else 'PARTIAL_BASELINE'
+            report['progress'] = {'stage': 'baseline_only_finished', 'batches': len(cached), 'cascades': len(seen)}
+            return
         rows = []
         with (args.output / 'per_sample.jsonl').open('w', encoding='utf-8') as handle:
             for step, cache in enumerate(cached, 1):
@@ -593,16 +665,20 @@ def main():
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--phase', choices=('lengths', 'full'), default='full')
     parser.add_argument('--max-batches', type=int)
+    parser.add_argument('--baseline-only', action='store_true', help='Save production predictions and replay trace; no interventions')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     if args.max_batches is not None and (args.max_batches < 1 or args.phase != 'full'):
         parser.error('--max-batches requires positive count and phase full')
+    if args.baseline_only and args.phase != 'full':
+        parser.error('--baseline-only requires phase full')
     require(Path.cwd().resolve() == ROOT, 'Run from the repository root')
     args.run_dir = args.run_dir.resolve()
     args.output = fresh_output(args.output, args.run_dir)
     report = {'schema': 'vnoip_chain_diagnostics_v1', 'status': 'RUNNING', 'phase': args.phase,
               'training': False, 'optimizer_updates': 0, 'split': 'valid', 'mc_samples': 4,
               'seed': 7, 'batch_size': 64, 'max_batches': args.max_batches,
+              'baseline_only': args.baseline_only,
               'hypotheses': {f'2.{i}': '待审读' for i in range(1, 7)},
               'next_recommendation': None, 'comparison_noise': 'same ID epsilon for p/q and paired interventions',
               'readout_only_c_intervention': True, 'posterior_not_deployable': True}

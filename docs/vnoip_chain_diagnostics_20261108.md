@@ -10,7 +10,7 @@
 - 检查点：来源提交`bcd6da2`，epoch=best_epoch=6；任务3小时到24小时、K=7、seed7、batch64、图片启用、属性图双向、粉丝启用、观测正则0.1。
 - 实际缓存：`data/twitter_A_images/global_10800.pkl`、`valid_t10800_s100.pkl`、`image_preprocessing.json`；`data/twitter/follower_to10800_l6_v1.pkl`；`data/twitter_A_no_images/future_to10800_tp86400_k7_v1.pkl`。
 - 实际读取缓存按run_config的data_identity计算SHA256和字节数，并与检查点身份、来源元信息及逐ID目标／观测事件对齐检查共同验证。不要求读取训练／测试图，不把未读文件写成“已校验”。原始datasets.pkl只核对缓存中的来源元信息，不重新读取930MB原始文件。
-- 正式验证3696条、58个原顺序batch（末批48条）。先单次遍历得到每批c并缓存CPU上的曲线／目标／固定噪声和基线预测；基线MSLE应复现`0.8581547551340871`，绝对容差`1e-5`。不匹配即FAILED，停止正式干预。
+- 正式验证3696条、58个原顺序batch（末批48条）。通过原`model.predict`入口得到预测及其返回的c，每批仍只编码一次；再用同一个c重放拆分head路径。基线使用原评价器的Torch逐batch样本加权MSLE，应复现`0.8581547551340871`，绝对容差`1e-5`。另存float64复算和重放结果。不匹配即FAILED，停止正式干预。
 - 新输出目录必须不存在，且不能位于原运行目录内。错误保存在report.json／summary.md；中途完成的JSONL仍保留。异常不得作为完成结果使用。
 
 ## 比较定义
@@ -42,6 +42,7 @@
 
 - `report.json`：输入指纹、运行环境、基线、统计、配对敏感度、attention、逐点重构、四种先验评价以及完成状态。
 - `per_sample.jsonl`：逐ID原始标签、打乱供体、p/q基线与各干预预测、8点累计曲线和变化量、配对MSLE／MAE变化。mu/scale/z/latent的变化保留L2、相对L2、平均及最大绝对差，latent另报8点L2；不导出完整64维latent轨迹。读出干预的物理轨迹与实际读出输入分开记录。
+- `baseline_predictions.jsonl`：在历史基线校验前逐批保存原入口预测、同c重放预测、真实标签及mu/scale/latent/数量轨迹的最大绝对差；即使复现失败也保留。report补充GPU型号、CUDA／库版本、TF32、确定性和线程配置，只记录环境，不修改这些开关。
 - `summary.md`：简表与证据边界。2.1—2.6暂列“待审读”，next_recommendation=null；没有阈值自动判死模块。
 
 返回三份文件及console后，再分别给出支持／不支持／证据不足及**唯一下一步建议**。终态对齐的训练作用无法仅靠此单检查点诊断确认。小规模输出为PARTIAL_DIAGNOSTIC，不做全验证基线通过声明。
@@ -68,7 +69,7 @@ test -f "$TT_RUN/best.pth" && test -f "$TT_RUN/run_config.json"
 python -B -m unittest discover -s tests -p test_vnoip_chain_diagnostics.py -v
 ```
 
-服务器应运行全部12项测试，无skip。缺少依赖或有失败时，先回传测试错误，不启动正式诊断。脚本不安装任何依赖。
+服务器应运行全部14项测试，无skip。缺少依赖或有失败时，先回传测试错误，不启动正式诊断。脚本不安装任何依赖。
 
 ### 小规模验收：两个原batch，128条
 
@@ -119,6 +120,36 @@ python -B tools/diagnose_vnoip_chain.py --run-dir "$TT_RUN" --phase lengths \
 
 ## 本地验证状态
 
-新增12项测试中，7项纯逻辑／CLI检查通过，5项神经运行测试因本地缺少神经运行依赖跳过。全套135项测试中93项通过、42项因依赖缺失跳过。长度CLI已在禁止Torch导入的子进程中执行，验证无需Torch；错误身份、原目录保护、失败报告、随机映射与统计分解检查通过。来源路径允许迁移，数据身份比较SHA256和字节数，而不是路径字符串。
+新增诊断测试共14项：8项纯逻辑／CLI检查可在本地执行，6项神经运行测试待服务器。首次交付时全套135项中93项通过、42项因依赖缺失跳过。长度CLI已在禁止Torch导入的子进程中执行，验证无需Torch；错误身份、原目录保护、失败报告、随机映射与统计分解检查通过。来源路径允许迁移，数据身份比较SHA256和字节数，而不是路径字符串。
 
 本地未加载真实best.pth、未读取服务器Twitter A缓存，未执行CUDA、真实基线复现或正式诊断。服务器验收结果待回传，不提前宣布通过或给出性能结论。
+
+## 2026-11-08：基线微小偏差的复现追踪
+
+回传`vnoip_chain_full_20261107_193754_1846764/report.json`：旧脚本float64复算MSLE=0.8581799247368529，历史值0.8581547551340871，差2.5169603e-5。best.pth、run_config及各缓存指纹吻合，Torch同为2.7.1+cu128，模型状态未变。该报告没有逐样本基线或GPU型号，尚不足以确认偏差来自拆分路径、运行环境还是数值敏感性；不能直接归因于浮点舍入或放宽阈值。
+
+此次只增强诊断工具：改用正式predict入口和原Torch指标定义作为基线，同c重放拆分路径并保存逐样本中间差异；历史阈值仍为1e-5，分解路径一致性仍为atol1e-6/rtol1e-5。新增`--baseline-only`可只跑复现追踪，不执行干预。若历史比较仍失败，状态仍为FAILED；通过时为BASELINE_ONLY。
+
+本次本地全套137项测试中94项通过、43项因缺少依赖跳过；新增诊断测试14项中8项通过、6项神经检查待服务器。真实原入口是否复现历史值、GPU环境及同c重放一致性尚未在本地执行。
+
+先在独立的`three_trend_diag`更新本分支，再执行下面的后台复现命令。无需更新正在训练的`three_trend_3`目录。
+
+```bash
+cd /mnt/share/personal_space/xiemingzhou/projects/three_trend_diag
+git pull --ff-only origin diag/vnoip-chain
+conda activate /mnt/share/personal_space/xiemingzhou/envs/xmz_concat
+python -B -m unittest discover -s tests -p test_vnoip_chain_diagnostics.py -v
+TT_RUN=/mnt/share/personal_space/xiemingzhou/projects/three_trend_3/outputs/twitter_A_protocol_train_vnoip_cosine_seed7_20261107_170000_3339079
+TT_OUT="outputs/vnoip_chain_baseline_trace_$(date +%Y%m%d_%H%M%S)_${BASHPID}"
+nohup env CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 python -B -u tools/diagnose_vnoip_chain.py \
+  --run-dir "$TT_RUN" --device cuda:0 --baseline-only --output "$TT_OUT" \
+  > "${TT_OUT}.log" 2>&1 < /dev/null &
+TT_PID=$!
+printf '%s\n' "$TT_PID" > "${TT_OUT}.pid"
+printf '输出=%s\nPID=%s\n' "$TT_OUT" "$TT_PID"
+tail -n 40 -f "${TT_OUT}.log"
+```
+
+返回report.json、baseline_predictions.jsonl和本次.log；不复用或覆盖失败目录。若原入口与拆分路径一致但仍偏离历史值，需要继续核对环境／重复运行结果；若二者不一致，则根据逐阶段差异定位。两种情况都不能自动宣称根因已经修复。
+
+这份回传还显示验证集观测转发p50=3、p90=8、p99≈29、max=278，超过100条仅5/3696（0.135%）。全sidecar为31/24639（0.126%）。因此“大量超长观测曲线普遍稀释未来点”的分布前提缺乏支持；attention及后验实际敏感度仍待完整诊断。

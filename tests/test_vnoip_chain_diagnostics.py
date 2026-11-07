@@ -53,6 +53,16 @@ class PureDiagnosticTests(unittest.TestCase):
         self.assertIsNone(diag.spearman([1, 1], [2, 3]))
         self.assertIsNone(diag.spearman([], []))
 
+    def test_production_metric_gate_is_not_relaxed_or_replaced_by_replay(self):
+        failed = diag.baseline_check(.8581799247368529 * 3696, 3696,
+                                     diag.EXPECTED_MSLE, diag.EXPECTED_MSLE, {}, True)
+        self.assertFalse(failed['passed'])
+        self.assertEqual(failed['atol'], 1e-5)
+        passed = diag.baseline_check(diag.EXPECTED_MSLE * 3696, 3696, 0., 0., {}, True)
+        self.assertTrue(passed['passed'])
+        partial = diag.baseline_check(128., 128, 1., 1., {}, False)
+        self.assertIsNone(partial['passed'])
+
     def test_identity_and_checkpoint_rejection(self):
         diag.check_identity({'valid': {'bytes': 3}}, {'valid': {'bytes': 3}})
         with self.assertRaisesRegex(ValueError, 'valid'):
@@ -179,6 +189,29 @@ class NeuralDiagnosticTests(unittest.TestCase):
             summary = diag.capture_summary(capture, self.valid.sum(1))
             self.assertEqual(summary['future_mass_heads'].shape, (2, 2))
             self.assertEqual(len(self.head.curve_encoder._forward_hooks), 0)
+
+    def test_production_entrypoint_replay_uses_exact_condition_and_encodes_once(self):
+        import torch
+        from types import SimpleNamespace
+        from model.variational_popularity import VariationalPopularityModel
+        class Encoder(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.fusion = SimpleNamespace(graph=SimpleNamespace(out_features=4))
+                self.calls = 0
+            def forward(self, features, **kwargs):
+                self.calls += 1
+                return {'condition': features}
+        model = VariationalPopularityModel(Encoder(), 7, [i/7 for i in range(1, 8)], 1/8,
+                                           latent_hidden=4, heads=2).eval()
+        inputs = {'features': self.c, 'observed_curve': self.curve, 'observed_valid': self.valid}
+        with torch.no_grad():
+            original, replay, _, deltas, _, _ = diag.reference_baseline(model, inputs, ['a', 'b'], torch.device('cpu'))
+            self.assertEqual(model.encoder.calls, 1)
+            self.assertIs(original['condition'], self.c)
+            torch.testing.assert_close(original['popularity'], replay)
+            for delta in deltas.values():
+                torch.testing.assert_close(delta, torch.zeros_like(delta), atol=1e-6, rtol=1e-5)
 
     def test_attention_reconstruction_and_padding(self):
         import torch
