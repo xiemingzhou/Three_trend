@@ -24,7 +24,9 @@ def parse_args(argv=None):
     parser.add_argument('--output', type=Path)
     parser.add_argument('--resume', type=Path)
     parser.add_argument('--check-only', action='store_true', help='TRAIN-only real-cache preflight, no full training')
-    parser.add_argument('--skip-test', action='store_true', help='Validation only; recommended during ablations')
+    parser.add_argument('--skip-test', action='store_true',
+                        default=BRANCH_READOUT == 'main_upper_no_graph_gate',
+                        help='Validation only; default on the no-direct-graph-gate branch')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--seed', type=int, default=7)
     parser.add_argument('--max-seq', type=int, default=100)
@@ -180,8 +182,10 @@ def main(argv=None):
             'future_ode_executed': False, 'posterior_executed': False,
             'gating_executed': model.gating_executed, 'graph_summary_used': model.graph_summary_used,
             'graph_summary_computed': True, 'graph_summary_width': 40,
-            'fusion_kind': 'main_three_way_softmax' if model.gating_executed else 'direct_concatenation',
-            'graph_projection_executed': model.gating_executed,
+            'fusion_kind': getattr(model, 'fusion_kind', 'direct_concatenation'),
+            'gate_branch_order': list(model.gate_branch_order) if model.gating_executed else [],
+            'gate_initialization': getattr(model, 'gate_initialization', None),
+            'graph_projection_executed': model.gating_executed and model.graph_summary_used,
             'observed_projection_executed': model.gating_executed,
             'curve_encoder_executed': False, 'prior_executed': False,
             'gnn_to_concat_executed': True,

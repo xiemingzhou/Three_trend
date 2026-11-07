@@ -32,7 +32,7 @@ def gradient_summary(model):
                          ('observed_concat', model.backbone.temporal_model),
                          ('predictor', model.pred), ('follower', getattr(model, 'follower', None))]
     if model.gating_executed:
-        modules.extend((('graph_projection', model.fusion.graph),
+        modules.extend((('graph_projection', getattr(model.fusion, 'graph', None)),
                         ('observed_projection', model.fusion.observed), ('gate', model.fusion.gate)))
     for name, module in modules:
         if module is None:
@@ -50,12 +50,15 @@ def gradient_summary(model):
 def train_step(model, batch, optimizer, device, clip_norm=5., diagnose=False):
     optimizer.zero_grad(set_to_none=True)
     out = model(**prepare_inputs(batch, model, device))
-    if diagnose and model.graph_summary_used:
+    if diagnose and (model.graph_summary_used or model.gating_executed):
         # This pooled tensor is not an input to ConCat. Its gradient therefore
         # diagnoses the new direct graph-summary readout path specifically.
         out['graph_z'].retain_grad()
     loss = prediction_terms(out, batch['targets'])['pop']
     loss.backward()
+    if diagnose and model.gating_executed and not model.graph_summary_used:
+        if out['graph_z'].grad is not None:
+            raise AssertionError('Removed direct graph summary unexpectedly received a gradient')
     for name, p in model.named_parameters():
         if p.grad is not None and not torch.isfinite(p.grad).all():
             raise FloatingPointError(f'Nonfinite gradient: {name}')
@@ -78,9 +81,11 @@ def evaluate(model, batches, device):
     model.eval()
     predictions = []
     total_pop, total_mae = 0., 0.
-    gate_sum = torch.zeros(3, dtype=torch.float64)
-    gate_square_sum = torch.zeros(3, dtype=torch.float64)
-    gate_min, gate_max = torch.full((3,), float('inf')), torch.full((3,), -float('inf'))
+    gate_width = len(model.gate_branch_order) if model.gating_executed else 0
+    gate_sum = torch.zeros(gate_width, dtype=torch.float64)
+    gate_square_sum = torch.zeros(gate_width, dtype=torch.float64)
+    gate_min = torch.full((gate_width,), float('inf'))
+    gate_max = torch.full((gate_width,), -float('inf'))
     gate_count, gate_entropy = 0, 0.
     try:
         for batch in batches:
@@ -117,7 +122,7 @@ def evaluate(model, batches, device):
     if model.gating_executed:
         mean = gate_sum / gate_count
         result['gate_summary'] = {
-            'branch_order': ['graph', 'observed', 'follower'], 'cascades': gate_count,
+            'branch_order': list(model.gate_branch_order), 'cascades': gate_count,
             'mean': mean.tolist(), 'std': (gate_square_sum / gate_count - mean.square()).clamp_min(0).sqrt().tolist(),
             'min': gate_min.tolist(), 'max': gate_max.tolist(), 'mean_entropy_nats': gate_entropy / gate_count}
     return result, predictions
@@ -147,7 +152,9 @@ def preflight(model, ds, device, lr=0.001, weight_decay=1e-6, clip_norm=5.):
     batch = future_collate_fn([ds[i] for i in indices])
     model.eval()
     with torch.no_grad():
-        base = model.predict(**prepare_inputs(batch, model, device))['popularity']
+        inputs = prepare_inputs(batch, model, device)
+        base_out = model.predict(**inputs)
+        base = base_out['popularity']
         if model.gating_executed:
             weights = model.predict(**prepare_inputs(batch, model, device))['gate_weights']
             torch.testing.assert_close(weights.sum(-1), torch.ones(len(weights), device=device))
@@ -159,6 +166,16 @@ def preflight(model, ds, device, lr=0.001, weight_decay=1e-6, clip_norm=5.):
         altered['targets']['future_cumulative'] = altered['targets']['future_bin_counts'].cumsum(-1)
         isolation_checks = {'future_labels': assert_prediction_isolation(
             base, model.predict(**prepare_inputs(altered, model, device))['popularity'], 'Future-label')}
+        if model.gating_executed and not model.graph_summary_used:
+            # Hold all actual observations/encodings fixed and change only the
+            # already pooled summary: neither gate logits nor prediction may use it.
+            fused = model.fusion(torch.full_like(base_out['graph_z'], 1e6),
+                base_out['h_obs'], base_out['interval_integrals'],
+                inputs['fans_x'], inputs['fans_valid'], inputs['fans_observed'])
+            isolation_checks['unused_graph_gate_weights'] = assert_prediction_isolation(
+                base_out['gate_weights'], fused['gate_weights'], 'Unused-graph-gate')
+            isolation_checks['unused_graph_prediction'] = assert_prediction_isolation(
+                base, model.pred(fused['condition']).squeeze(-1), 'Unused-graph-prediction')
         if not hasattr(model, 'follower'):
             altered['fans_x'].fill_(99999)
             isolation_checks['unused_follower'] = assert_prediction_isolation(
@@ -184,6 +201,9 @@ def preflight(model, ds, device, lr=0.001, weight_decay=1e-6, clip_norm=5.):
             'isolation_checks': isolation_checks,
             'follower_executed': hasattr(model, 'follower'), 'future_ode_executed': False,
             'graph_summary_used': model.graph_summary_used, 'gating_executed': model.gating_executed,
+            'graph_summary_computed': True, 'gnn_to_concat_executed': True,
+            'graph_projection_executed': model.gating_executed and model.graph_summary_used,
+            'gate_branch_order': list(model.gate_branch_order) if model.gating_executed else [],
             'observed_integral_computed': True,
             'observed_energy_regularization_active': model.backbone.temporal_model.ode_solver.energy_regularization > 0,
             'gradients': all_gradients, 'training_model_discarded_after_check': True}

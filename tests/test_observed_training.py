@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
-from training.observed_config import (BRANCH_READOUT, CHECKPOINT_SCHEMA, READOUTS, FOLLOWER_READOUTS,
+from training.observed_config import (BRANCH_READOUT, CHECKPOINT_SCHEMA, READOUTS, FOLLOWER_READOUTS, GATED_READOUTS,
                                       input_width, model_config, validate_checkpoint_identity)
 from tools.train_observed import parse_args
 
@@ -20,7 +20,7 @@ class ObservedConfigTests(unittest.TestCase):
     def test_branch_default_and_distinct_checkpoint_identities(self):
         self.assertIn(BRANCH_READOUT, READOUTS)
         self.assertEqual(model_config()['readout'], BRANCH_READOUT)
-        self.assertEqual([input_width(mode) for mode in READOUTS], [64, 65, 129, 169, 64])
+        self.assertEqual([input_width(mode) for mode in READOUTS], [64, 65, 129, 169, 64, 64])
         for mode in READOUTS:
             expected = {'checkpoint_schema': CHECKPOINT_SCHEMA, 'model_config': model_config(mode),
                         'data_identity': {'raw': 'frozen'}, 'training_config': {'seed': 7}}
@@ -45,6 +45,7 @@ class ObservedConfigTests(unittest.TestCase):
                           args.epochs, args.patience, args.max_seq), (7, 64, .001, 1e-6, 5., 50, 10, 100))
         self.assertEqual(args.observed_otreg_strength, .1)
         self.assertEqual(args.attribute_graph_direction, 'bidirectional')
+        self.assertTrue(args.skip_test)
         for options in ([], ['--output', 'x', '--resume', 'y'], ['--resume', 'x', '--check-only'],
                         ['--output', 'x', '--route', 'variational'], ['--output', 'x', '--kl-beta', '.4'],
                         ['--output', 'x', '--max-seq', '99'], ['--output', 'x', '--lr', 'nan']):
@@ -114,12 +115,19 @@ class ObservedNeuralTests(unittest.TestCase):
                 self.assertFalse(hasattr(model.backbone, 'pred'))
                 self.assertFalse(any(token in name for name, _ in model.named_modules()
                                      for token in ('prior_distribution', 'post_distribution', 'curve_encoder', 'future_ode')))
-                self.assertEqual(hasattr(model, 'fusion'), mode == 'main_upper')
+                self.assertEqual(hasattr(model, 'fusion'), mode in GATED_READOUTS)
                 result = preflight(model, ds, torch.device('cpu'))
                 self.assertEqual(result['status'], 'PREFLIGHT_PASSED')
                 self.assertTrue(result['observed_energy_regularization_active'])
                 if model.graph_summary_used:
                     self.assertGreater(result['gradients'][0]['graph_summary_feature']['norm'], 0)
+                if mode == 'main_upper_no_graph_gate':
+                    self.assertFalse(result['graph_projection_executed'])
+                    self.assertTrue(result['gnn_to_concat_executed'])
+                    self.assertEqual(result['gate_branch_order'], ['observed', 'follower'])
+                    self.assertIn('unused_graph_gate_weights', result['isolation_checks'])
+                    self.assertIn('unused_graph_prediction', result['isolation_checks'])
+                    self.assertNotIn('graph_projection', result['gradients'][0])
 
     def test_same_seed_keeps_backbone_initialization_identical(self):
         import torch
@@ -228,7 +236,7 @@ class ObservedNeuralTests(unittest.TestCase):
                 assert kwargs['cascade_label_data'] is None
                 return {'h_obs': self.h, 'interval_integrals': self.integral, 'graph_z': self.graph}
 
-        for mode in READOUTS[:-1]:
+        for mode in (mode for mode in READOUTS if mode not in GATED_READOUTS):
             model = ObservedPopularityModel(Backbone(), mode)
             extra = {} if mode not in FOLLOWER_READOUTS else {'fans_x': torch.ones(2, 6, 3),
                        'fans_valid': torch.ones(2, 6, dtype=torch.bool), 'fans_observed': torch.ones(2, dtype=torch.bool)}
@@ -251,6 +259,97 @@ class ObservedNeuralTests(unittest.TestCase):
             if mode not in FOLLOWER_READOUTS:
                 with self.assertRaises(TypeError):
                     model(fans_x=torch.ones(2, 6, 3))
+
+    def test_two_way_gate_preserves_shared_initialization_rng_and_exact_feature_meaning(self):
+        import torch
+        from model.observed_popularity import build_observed_model
+        from training.observed import prepare_inputs, evaluate
+        _, batch = self.fixture()
+        torch.manual_seed(7)
+        reference = build_observed_model('main_upper').eval()
+        reference_rng = torch.get_rng_state().clone()
+        torch.manual_seed(7)
+        model = build_observed_model('main_upper_no_graph_gate').eval()
+        torch.testing.assert_close(torch.get_rng_state(), reference_rng, atol=0, rtol=0)
+        old, new = reference.state_dict(), model.state_dict()
+        removed_prefixes = ('upper.fusion.graph.', 'upper.fusion.gate.')
+        for key, value in old.items():
+            if not key.startswith(removed_prefixes):
+                torch.testing.assert_close(new[key], value, atol=0, rtol=0)
+        self.assertEqual(set(new), {k for k in old if not k.startswith('upper.fusion.graph.')})
+        torch.testing.assert_close(model.fusion.gate.weight, reference.fusion.gate.weight[1:, 64:], atol=0, rtol=0)
+        torch.testing.assert_close(model.fusion.gate.bias, reference.fusion.gate.bias[1:], atol=0, rtol=0)
+        self.assertFalse(hasattr(model.fusion, 'graph'))
+        self.assertEqual((model.fusion.gate.in_features, model.fusion.gate.out_features), (128, 2))
+        self.assertEqual(sum(p.numel() for p in reference.parameters()) - sum(p.numel() for p in model.parameters()), 2945)
+        with torch.no_grad():
+            inputs = prepare_inputs(batch, model, torch.device('cpu'))
+            out = model(**copy.deepcopy(inputs))
+            o = torch.nn.functional.gelu(reference.fusion.observed(torch.cat(
+                (out['h_obs'], torch.log1p(out['interval_integrals'].clamp_min(0))), -1)))
+            f = reference.fusion.follower(inputs['fans_x'], inputs['fans_valid'], inputs['fans_observed'])
+            expected_weights = reference.fusion.gate(torch.cat((torch.zeros_like(o), o, f), -1))[:, 1:].softmax(-1)
+            expected_condition = (torch.stack((o, f), 1) * expected_weights[..., None]).sum(1)
+            torch.testing.assert_close(out['gate_weights'], expected_weights, atol=1e-6, rtol=1e-6)
+            torch.testing.assert_close(out['condition'], expected_condition, atol=1e-6, rtol=1e-6)
+            torch.testing.assert_close(out['popularity'], reference.pred(expected_condition).squeeze(-1), atol=1e-6, rtol=1e-6)
+            torch.testing.assert_close(out['gate_weights'].sum(-1), torch.ones(2))
+            self.assertEqual(out['condition'].shape, (2, 64))
+            for graph in (torch.full_like(out['graph_z'], 1e6), torch.full_like(out['graph_z'], float('nan'))):
+                changed = model.fusion(graph, out['h_obs'], out['interval_integrals'],
+                    inputs['fans_x'], inputs['fans_valid'], inputs['fans_observed'])
+                for key in ('gate_weights', 'condition'):
+                    torch.testing.assert_close(changed[key], out[key], atol=0, rtol=0)
+        metrics, _ = evaluate(model, [batch], torch.device('cpu'))
+        summary = metrics['gate_summary']
+        self.assertEqual(summary['branch_order'], ['observed', 'follower'])
+        self.assertEqual(len(summary['mean']), 2)
+        torch.testing.assert_close(torch.tensor(summary['mean']), out['gate_weights'].mean(0))
+
+    def test_removed_summary_has_no_gradient_but_gnns_train_through_concat_without_energy(self):
+        import torch
+        from model.observed_popularity import build_observed_model
+        from training.observed import prepare_inputs, train_step
+        _, batch = self.fixture()
+        model = build_observed_model('main_upper_no_graph_gate', observed_otreg_strength=0).train()
+        out = model(**prepare_inputs(batch, model, torch.device('cpu')))
+        out['graph_z'].retain_grad()
+        out['popularity'].sum().backward()
+        self.assertIsNone(out['graph_z'].grad)
+        self.assertTrue(any(p.grad is not None and p.grad.norm() > 0 for p in model.backbone.tweet_gnn.parameters()))
+        self.assertTrue(any(p.grad is not None and p.grad.norm() > 0 for p in model.backbone.cascade_gnn.parameters()))
+        optimizer = torch.optim.AdamW(model.parameters(), lr=.001)
+        _, _, gradients = train_step(model, batch, optimizer, torch.device('cpu'), diagnose=True)
+        self.assertNotIn('graph_projection', gradients)
+        self.assertEqual(set(gradients), {'tweet_gnn', 'cascade_gnn', 'observed_concat', 'predictor',
+                                         'follower', 'observed_projection', 'gate'})
+        for name, result in gradients.items():
+            self.assertGreater(result['norm'], 0, name)
+            self.assertEqual(result['parameters_without_gradient'], 0, name)
+
+    def test_two_way_preflight_rejects_graph_leaks_into_gate_or_condition(self):
+        import torch
+        from unittest.mock import patch
+        from model.observed_popularity import build_observed_model
+        from training.observed import preflight
+        for leak in ('gate', 'condition'):
+            with self.subTest(leak=leak):
+                ds, _ = self.fixture()
+                model = build_observed_model('main_upper_no_graph_gate')
+                original = model.fusion.forward
+                def leaking_fusion(graph_z, *args):
+                    result = original(graph_z, *args)
+                    extra = .001 * graph_z.mean(-1, keepdim=True)
+                    if leak == 'gate':
+                        adjustment = torch.cat((extra, torch.zeros_like(extra)), -1)
+                        result['gate_weights'] = (result['gate_weights'].log() + adjustment).softmax(-1)
+                    else:
+                        result['condition'] = result['condition'] + extra
+                    return result
+                message = 'Unused-graph-gate' if leak == 'gate' else 'Unused-graph-prediction'
+                with patch.object(model.fusion, 'forward', side_effect=leaking_fusion):
+                    with self.assertRaisesRegex(AssertionError, message + ' isolation check failed'):
+                        preflight(model, ds, torch.device('cpu'))
 
     def test_direct_loss_has_no_auxiliary_terms_and_eval_is_label_isolated(self):
         import torch
