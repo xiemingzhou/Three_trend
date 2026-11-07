@@ -218,6 +218,13 @@ def checkpoint_payload(model, optimizer, route, task, source, weights, generator
 
 
 def load_training_checkpoint(path, device):
-    saved = torch.load(path, map_location=device, weights_only=True)
+    """Read on CPU; model/optimizer loaders apply their own device policies.
+
+    Mapping every tensor to CUDA also moves non-capturable AdamW's CPU step
+    counters there. Optimizer.load_state_dict deliberately does not recast those
+    counters, unlike its moment buffers. Keep the device argument for callers;
+    saved['device'] still identifies the original training device for resume.
+    """
+    saved = torch.load(path, map_location='cpu', weights_only=True)
     checkpoint_protocol(saved)
     return saved

@@ -1,6 +1,6 @@
 # 完整变分ODE路线：VNOIP优化协议对齐
 
-日期：2026-11-07。从main `e7b1985`新建`feat/vnoip-training-protocol`。本轮只交付实现与可执行验证，服务器验证和正式训练尚未执行，不能据此声称指标改善。
+日期：2026-11-07。从main `e7b1985`新建`feat/vnoip-training-protocol`。初次提交c98a34f交付实现与可执行验证；随后服务器尝试遇到设备布局问题，回传及修复见第7节。目前尚未获得整体验收PASS或本轮新正式训练结果，不能声称指标改善。
 
 ## 1. 已确认范围
 
@@ -122,3 +122,30 @@ bash tools/launch_training_protocol.sh train vnoip_cosine \
 ## 6. 本轮交付和后续
 
 本轮按已确认计划提交协议实现、测试与命令，推送后停止。第二次提交仅在用户指令及服务器回传后记录真实验收和对照；若遇到问题，先说明证据和修复范围。没有提前声明GPU验收通过、完整训练完成或结果提升。
+
+## 7. 服务器回传：CUDA恢复设备布局修复
+
+2026-11-07用户在`/mnt/share/personal_space/xiemingzhou/projects/three_trend_3`回传：验证运行到优化器状态逐张量比较时报`device cuda:0 != cpu`，原行号135；本轮未得到整体PASS。所附nvidia-smi快照显示GPU0约24GiB、占用1MiB，GPU2另有Python进程。该设备属性断言不是显存不足，不能据此判断需要升级驱动或更换GPU。
+
+原因与处理：
+
+- 原公共loader使用`torch.load(..., map_location=device)`，对CUDA请求会将CPU计数器等所有张量一并重定位到CUDA。
+- 普通AdamW（非capturable、非fused）刻意把`step`计数器放CPU，moment张量跟随参数设备；optimizer加载策略对普通step保留输入位置。因此统一CUDA映射会令恢复后的状态布局偏离连续路径。依据：[Adam初始化策略](https://github.com/pytorch/pytorch/blob/v2.7.1/torch/optim/adam.py)、[Optimizer加载策略](https://github.com/pytorch/pytorch/blob/v2.7.1/torch/optim/optimizer.py)。原失败日志未包含字段名，新检查会补充该诊断。
+- loader改为统一先在CPU反序列化，再由`model.load_state_dict`复制权重、由`optimizer.load_state_dict`按参数及capturable/fused策略放置状态；保留device调用参数及检查点原训练设备元数据。不是将训练切换到CPU。
+- 保留严格设备、dtype和数值比较及原2e-5容差，不增加check_device=False或把两边统一.cpu()后绕过设备检查。验证日志/report增加step、exp_avg、exp_avg_sq等状态的连续／恢复设备摘要，失败时标出参数与字段。
+- 本次不改优化协议、调度、裁剪、模型、损失或数据。修复同时用于真实恢复和验收，避免只修改测试掩盖问题。
+
+新增一个无神经依赖的真实loader回归（CPU及cuda:0/cuda:3请求均检查CPU反序列化），以及一个CUDA回归（分别覆盖legacy和cosine，检查CPU step、CUDA moment和恢复后下一次更新）。本地协议测试17项：13通过、4缺运行依赖跳过；全套123项：86通过、37跳过。CUDA回归和完整服务器check尚待执行，未将本地跳过视为已通过。
+
+在用户这次实际服务器目录重跑，自动生成新验证目录，保留失败现场：
+
+```bash
+cd /mnt/share/personal_space/xiemingzhou/projects/three_trend_3
+git switch feat/vnoip-training-protocol
+git pull --ff-only origin feat/vnoip-training-protocol
+conda activate /mnt/share/personal_space/xiemingzhou/envs/xmz_concat
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 TT_DEVICE=cuda:0 \
+  bash tools/launch_training_protocol.sh check
+```
+
+上述命令按PCI顺序选择截图中的0号GPU，程序内逻辑设备为cuda:0；没有杀掉2号卡已有进程。日志应显示两条路径的设备布局一致：普通AdamW通常为step=cpu、exp_avg/exp_avg_sq=cuda:0；最终仍必须出现`PASS: training protocol real-cache preflight`后才启动正式训练。无需重新预编码，也无需删除失败验证目录。

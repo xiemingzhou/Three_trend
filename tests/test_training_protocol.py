@@ -206,9 +206,77 @@ def simulate(values):
         with self.assertRaisesRegex(ValueError, 'Incompatible checkpoint'):
             namespace['load_training_checkpoint']('unused', 'cpu')
 
+    def test_loader_uses_cpu_even_for_a_cuda_resume_request(self):
+        # Execute the actual loader without importing the unavailable neural stack.
+        script = Path(__file__).resolve().parents[1] / 'training/engine.py'
+        node = next(n for n in ast.parse(script.read_text(encoding='utf-8')).body
+                    if isinstance(n, ast.FunctionDef) and n.name == 'load_training_checkpoint')
+        calls = []
+        payload = self.checkpoint()
+        def fake_load(path, **kwargs):
+            calls.append(kwargs)
+            return payload
+        namespace = {'torch': SimpleNamespace(load=fake_load), 'checkpoint_protocol': checkpoint_protocol}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), 'actual_cpu_loader', 'exec'), namespace)
+        for requested_device in ('cpu', 'cuda:0', 'cuda:3'):
+            self.assertIs(namespace['load_training_checkpoint']('unused', requested_device), payload)
+            self.assertEqual(calls[-1], {'map_location': 'cpu', 'weights_only': True})
+
 
 @unittest.skipUnless(HAS_RUNTIME, 'requires torch, torchdiffeq and torch_geometric')
 class ProtocolAutogradTests(unittest.TestCase):
+    def test_cuda_resume_keeps_step_on_cpu_and_moments_on_parameter_device(self):
+        import tempfile
+        import torch
+        from training.engine import load_training_checkpoint, train_step
+        from training.protocol import build_optimizer
+        if not torch.cuda.is_available():
+            self.skipTest('Requires a CUDA device for mixed CPU-step/GPU-moment regression')
+        device = torch.device('cuda:0')
+        x = torch.tensor([[.2, -.3], [.4, .1]], device=device)
+        y = torch.tensor([[.7], [-.2]], device=device)
+        def forward(model, *unused):
+            return {}, {'objective': (model(x) - y).square().mean()}
+        for name in ('legacy_fixed', 'vnoip_cosine'):
+            with self.subTest(protocol=name), tempfile.TemporaryDirectory() as folder:
+                torch.manual_seed(19)
+                model = torch.nn.Linear(2, 1).to(device)
+                protocol = resolve_protocol(name)
+                optimizer = build_optimizer(model, protocol)
+                schedule = UpdateSchedule(protocol, 4 if name == 'vnoip_cosine' else None)
+                with patch('training.engine.train_forward', side_effect=forward):
+                    train_step(model, 'variational', {}, optimizer, device, None, protocol['clip_norm'], schedule)
+                path = Path(folder) / 'state.pth'
+                torch.save({'checkpoint_schema': COSINE_CHECKPOINT_SCHEMA if name == 'vnoip_cosine' else CHECKPOINT_SCHEMA,
+                            'training_protocol': protocol, 'scheduler_state': schedule.state_dict(), 'global_step': 1,
+                            'state_dict': model.state_dict(), 'optimizer_state_dict': optimizer.state_dict()}, path)
+                saved = load_training_checkpoint(path, device)
+                self.assertTrue(all(v.device.type == 'cpu' for v in saved['state_dict'].values()))
+                clone = torch.nn.Linear(2, 1).to(device)
+                clone.load_state_dict(saved['state_dict'])
+                cloned_optimizer = build_optimizer(clone, protocol)
+                cloned_optimizer.load_state_dict(saved['optimizer_state_dict'])
+                restored = UpdateSchedule(protocol, schedule.total_steps)
+                restored.load_state_dict(saved['scheduler_state'])
+                def compare_states():
+                    expected, actual = optimizer.state_dict(), cloned_optimizer.state_dict()
+                    self.assertEqual(expected['param_groups'], actual['param_groups'])
+                    for key, state in expected['state'].items():
+                        self.assertEqual(state['step'].device.type, 'cpu')
+                        self.assertEqual(actual['state'][key]['step'].device.type, 'cpu')
+                        for field in ('exp_avg', 'exp_avg_sq'):
+                            self.assertEqual(actual['state'][key][field].device, device)
+                        for field, value in state.items():
+                            torch.testing.assert_close(actual['state'][key][field], value, atol=1e-7, rtol=1e-6)
+                compare_states()
+                with patch('training.engine.train_forward', side_effect=forward):
+                    train_step(model, 'variational', {}, optimizer, device, None, protocol['clip_norm'], schedule)
+                    train_step(clone, 'variational', {}, cloned_optimizer, device, None, protocol['clip_norm'], restored)
+                compare_states()
+                self.assertEqual(schedule.state_dict(), restored.state_dict())
+                for key, value in model.state_dict().items():
+                    torch.testing.assert_close(clone.state_dict()[key], value, atol=1e-7, rtol=1e-6)
+
     def test_disabled_clipping_and_actual_lr_order(self):
         import torch
         from training.engine import train_step

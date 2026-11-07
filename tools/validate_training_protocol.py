@@ -130,9 +130,19 @@ def main():
                 max_difference = max(max_difference, float((clone.state_dict()[name] - value).abs().max()))
         expected, actual = optimizer.state_dict(), cloned_optimizer.state_dict()
         require(expected['param_groups'] == actual['param_groups'], 'Restored optimizer groups differ')
+        def device_summary(state_dict):
+            result = {}
+            for state in state_dict['state'].values():
+                for name, value in state.items():
+                    if torch.is_tensor(value):
+                        result.setdefault(name, set()).add(str(value.device))
+            return {name: sorted(devices) for name, devices in result.items()}
+        optimizer_devices = {'uninterrupted': device_summary(expected), 'restored': device_summary(actual)}
+        print('OPTIMIZER_STATE_DEVICES: ' + json.dumps(optimizer_devices), flush=True)
         for key, state in expected['state'].items():
             for name, value in state.items():
-                torch.testing.assert_close(actual['state'][key][name], value, atol=2e-5, rtol=2e-5)
+                torch.testing.assert_close(actual['state'][key][name], value, atol=2e-5, rtol=2e-5,
+                    msg=lambda error, k=key, n=name: f'Optimizer state parameter={k}, field={n}\n{error}')
     fingerprints = {name: file_source(path) for name, path in {
         'target': args.target_cache, 'follower': args.follower_cache, 'global': args.global_cache,
         'graph_train': ROOT / 'data' / args.graph_data / 'train_t10800_s100.pkl'}.items()}
@@ -146,6 +156,7 @@ def main():
               'planned_updates': total_steps, 'first_diagnostic_terms': first,
               'gradient_norms': [first_norm, next_norm], 'forward_parity_max_abs': parity_max,
               'resume_max_parameter_difference': max_difference, 'optimizer_schedule_rng_resume': True,
+              'optimizer_state_devices': optimizer_devices, 'checkpoint_load_device': 'cpu',
               'production_model_updates': {'before_save': 1, 'continuation_per_path': 1},
               'validation_or_test_used': False, 'full_epoch_performed': False,
               'temporary_checkpoints_retained': False, 'resume_tolerance': {'atol': 2e-5, 'rtol': 2e-5}}
