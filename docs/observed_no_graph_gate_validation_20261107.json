@@ -1,0 +1,201 @@
+{
+  "date": "2026-11-07",
+  "branch": "ablation/main-upper-no-graph-gate",
+  "code_commit": "f800db390c7209c2945e00a45983103f12134b1d",
+  "base_commit": "e7f426738330c70abee005b91f7056ff06a60be1",
+  "scope": "synthetic CPU only; no real Twitter A cache/GPU/server check or full training",
+  "readout": "main_upper_no_graph_gate",
+  "python": "3.10.21 | packaged by Anaconda, Inc. | (main, Aug 27 2026, 14:35:39) [MSC v.1942 64 bit (AMD64)]",
+  "platform": "Windows-10-10.0.26200-SP0",
+  "versions": {
+    "torch": "2.7.1+cpu",
+    "torch-geometric": "2.3.1",
+    "torchdiffeq": "0.2.3",
+    "numpy": "1.26.4"
+  },
+  "full_suite": {
+    "tests": 124,
+    "seconds": 38.512,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "observed_tests": 18,
+  "shell_syntax": "Git Bash -n tools/launch_observed.sh passed",
+  "parameter_count": {
+    "main_upper": 234409,
+    "main_upper_no_graph_gate": 231464
+  },
+  "initialization": {
+    "shared_state_tensors_bitwise_equal": 88,
+    "cpu_rng_identical_after_factory": true,
+    "gate_weight": "reference[1:3,64:192]",
+    "gate_bias": "reference[1:3]",
+    "reference_is_untrained": true
+  },
+  "verified": [
+    "six readouts pass actual synthetic GNN/ConCat forward/backward, missing-image and future-label isolation",
+    "original main_upper matches unchanged main encoder weights, conditions and gate values",
+    "no graph projection registered or executed; two active gate weights sum to one",
+    "unused graph summary changed to 1e6 or NaN cannot affect gate or condition",
+    "preflight rejects intentionally injected graph dependence in gate weights or condition",
+    "both GNNs receive nonzero prediction gradients even with observed energy set to zero in diagnostics",
+    "all final trainable tensors have gradients; no new parameter aliases",
+    "new readout checkpoint identity cannot restore another readout; optimizer/RNG resume passed",
+    "new branch CLI and background launcher skip test by default"
+  ],
+  "unchanged_reference_sources": [
+    "model/trends.py",
+    "model/spatiotemporal.py",
+    "model/follower.py",
+    "model/temporal/concat_neural.py",
+    "training/engine.py",
+    "tools/train_trends.py",
+    "tools/launch_observed.sh"
+  ],
+  "synthetic_preflight": {
+    "status": "PREFLIGHT_PASSED",
+    "raw_ids": [
+      "1",
+      "0"
+    ],
+    "future_label_isolation": true,
+    "missing_image_isolation": true,
+    "isolation_checks": {
+      "future_labels": {
+        "atol": 1e-06,
+        "rtol": 1e-06,
+        "max_absolute_difference": 0.0
+      },
+      "unused_graph_gate_weights": {
+        "atol": 1e-06,
+        "rtol": 1e-06,
+        "max_absolute_difference": 0.0
+      },
+      "unused_graph_prediction": {
+        "atol": 1e-06,
+        "rtol": 1e-06,
+        "max_absolute_difference": 0.0
+      }
+    },
+    "follower_executed": true,
+    "future_ode_executed": false,
+    "graph_summary_used": false,
+    "gating_executed": true,
+    "graph_summary_computed": true,
+    "gnn_to_concat_executed": true,
+    "graph_projection_executed": false,
+    "gate_branch_order": [
+      "observed",
+      "follower"
+    ],
+    "observed_integral_computed": true,
+    "observed_energy_regularization_active": true,
+    "gradients": [
+      {
+        "tweet_gnn": {
+          "norm": 0.0024659088375027964,
+          "rms": 1.5946635448296805e-05,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 8
+        },
+        "cascade_gnn": {
+          "norm": 0.04542025854968794,
+          "rms": 0.00029372549951714845,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 8
+        },
+        "observed_concat": {
+          "norm": 1.3043680916455125,
+          "rms": 0.005662768678126008,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 12
+        },
+        "predictor": {
+          "norm": 0.9780168680629071,
+          "rms": 0.007581526109014783,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 6
+        },
+        "follower": {
+          "norm": 0.5372909683185418,
+          "rms": 0.002764989888708048,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 15
+        },
+        "observed_projection": {
+          "norm": 0.05589694372565918,
+          "rms": 0.0008600547680474058,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 2
+        },
+        "gate": {
+          "norm": 0.05140711042033553,
+          "rms": 0.003200466900148781,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 2
+        }
+      },
+      {
+        "tweet_gnn": {
+          "norm": 0.0017156879394557374,
+          "rms": 1.1095077683912611e-05,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 8
+        },
+        "cascade_gnn": {
+          "norm": 0.04199763045766432,
+          "rms": 0.0002715919146787598,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 8
+        },
+        "observed_concat": {
+          "norm": 1.0450654365550591,
+          "rms": 0.004537035104293547,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 12
+        },
+        "predictor": {
+          "norm": 1.5105243956083962,
+          "rms": 0.011709491438824778,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 6
+        },
+        "follower": {
+          "norm": 1.1988929027404445,
+          "rms": 0.0061697049628347015,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 15
+        },
+        "observed_projection": {
+          "norm": 0.10316669798849396,
+          "rms": 0.001587367834352281,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 2
+        },
+        "gate": {
+          "norm": 1.2851706346326934,
+          "rms": 0.0800112288660766,
+          "parameters_without_gradient": 0,
+          "parameter_tensors": 2
+        }
+      }
+    ],
+    "training_model_discarded_after_check": true
+  },
+  "source_sha256_lf_normalized": {
+    "model/observed_popularity.py": "e7be85b501db91e09ec5fdfd74b6a30f2b42cccf5c40bca07d08f399f61d10c3",
+    "training/observed.py": "c9aa291c8f467c6c2c41df3dba1a06dfb53bc1f0c261c1bdc5c1307020728845",
+    "training/observed_config.py": "04f941a077bee496d15b166ba255af265f32809dd54083f224417f0b3d97e6eb",
+    "tools/train_observed.py": "f1b19766d3d24cd990f10a833e03d7011fdc17f9f974890205789503755caad1",
+    "tests/test_observed_training.py": "047ca93533ad7460dde019e3ff2f79c381ad9d9b503e6c8baaab1dc6e4591e03",
+    "model/trends.py": "4f4f65424dce52b9ccf301f18bfce6313fb41ef50192fa5dd14be3edf2133bd6",
+    "model/spatiotemporal.py": "b5210ec82e8382e33eda6ec0b24bd811564db36d32dec24826a9b2b517f95d07",
+    "model/follower.py": "af29504990cc34c489fe526f2ff2241b9d118a45428967c74a18d2462fc25642",
+    "model/temporal/concat_neural.py": "b59db60f28a5c9a5c1481c342d7b2244fbf7e1a150e62d0a96b4a0e8122cb6a6",
+    "training/engine.py": "f9abdcf89791a77e81ed6b7ff901dff5a7cfd6a6b9b2089be8ec5994c7409965",
+    "tools/train_trends.py": "a2df000b2a91c9ffd80c99d7a2b17e2eae311437be81b0d130d2456c793be12a",
+    "tools/launch_observed.sh": "3d60974802046738d63facfcb4127a5cae173682c54be48094fd9ecc247d0533"
+  },
+  "warnings": "Existing ResourceWarning and DeprecationWarning retained; sandbox temporary-checkpoint denial resolved by running the full CPU suite outside sandbox."
+}
