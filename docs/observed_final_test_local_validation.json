@@ -1,0 +1,110 @@
+{
+  "status": "SIX_CPU_COMPATIBILITY_CHECKS_PASSED",
+  "real_dataset_evaluated": false,
+  "formal_cuda_validation_replay": false,
+  "results": [
+    {
+      "id": "A1",
+      "training_commit": "8048c956d33582f4722888aa2becd03eb4ab329c",
+      "checkpoint": {
+        "sha256": "aa1c78ac85e91e14df88cf6676da1cc48faa47ebcafd85646c8b0347811515b9",
+        "bytes": 2393922
+      },
+      "parameter_count": 189222,
+      "strict_load": true,
+      "synthetic_mixed_length_missing_image_forward": true,
+      "parameters_and_buffers_unchanged": true,
+      "optimizer_updates": 0,
+      "device": "cpu",
+      "torch": "2.7.1+cpu",
+      "source_archive_sha256": "c39626b9ae189f26adf0d342ef9793c2f8647f6cc14541f19559511deb4602c8"
+    },
+    {
+      "id": "A2",
+      "training_commit": "f66a3a4c8d36703f29129d84b3030067c7cff553",
+      "checkpoint": {
+        "sha256": "70c194975875be1cb80490644ed6262b3ec42cdf85dcdc181ea0a2af9be0fe41",
+        "bytes": 2389954
+      },
+      "parameter_count": 189350,
+      "strict_load": true,
+      "synthetic_mixed_length_missing_image_forward": true,
+      "parameters_and_buffers_unchanged": true,
+      "optimizer_updates": 0,
+      "device": "cpu",
+      "torch": "2.7.1+cpu",
+      "source_archive_sha256": "00de02117bc001817a5df9ec36e44a123ef67218a755a6879910a4c6e805ac48"
+    },
+    {
+      "id": "A3",
+      "training_commit": "5c88d9ba79f7744d38572d8106142ef306390712",
+      "checkpoint": {
+        "sha256": "7cf0181f441a813b0962aea53671ce8a11a0f65e686c628b53f4b18e9f708cd3",
+        "bytes": 2967878
+      },
+      "parameter_count": 235302,
+      "strict_load": true,
+      "synthetic_mixed_length_missing_image_forward": true,
+      "parameters_and_buffers_unchanged": true,
+      "optimizer_updates": 0,
+      "device": "cpu",
+      "torch": "2.7.1+cpu",
+      "source_archive_sha256": "703858716bb7b47c3456fc44660224bfa197e66c1f91fa53d18c199dcd38a029"
+    },
+    {
+      "id": "A4",
+      "training_commit": "fa5065de4059bc7d133ffde4910c24c347052bd8",
+      "checkpoint": {
+        "sha256": "84554e54f43f2313b91538bd3aaeef112c63e506637f79bcfb65e99e577d3bd7",
+        "bytes": 3021446
+      },
+      "parameter_count": 240422,
+      "strict_load": true,
+      "synthetic_mixed_length_missing_image_forward": true,
+      "parameters_and_buffers_unchanged": true,
+      "optimizer_updates": 0,
+      "device": "cpu",
+      "torch": "2.7.1+cpu",
+      "source_archive_sha256": "ed34e7beaa4330530580cfa4aeaa1a7afae7379f10d70e0a1c6885f67d7cc9b9"
+    },
+    {
+      "id": "A5",
+      "training_commit": "e7f426738330c70abee005b91f7056ff06a60be1",
+      "checkpoint": {
+        "sha256": "22f1bafe327993cd8b8acdaa3d17c8307b209aa64e415108cc0987371c1ac71a",
+        "bytes": 3011630
+      },
+      "parameter_count": 234409,
+      "strict_load": true,
+      "synthetic_mixed_length_missing_image_forward": true,
+      "parameters_and_buffers_unchanged": true,
+      "optimizer_updates": 0,
+      "device": "cpu",
+      "torch": "2.7.1+cpu",
+      "source_archive_sha256": "84c2ddacd0ff007db68f4cb8c22c6444768e92d7d4155687627fd7ea4b1ee18a"
+    },
+    {
+      "id": "A6",
+      "training_commit": "3241eb1799406e0e55068787ab42fca912ead73e",
+      "checkpoint": {
+        "sha256": "e36e19e1a496ff590e8142ca66429430cbdee665a17180f2657758666b6cf29f",
+        "bytes": 2939702
+      },
+      "parameter_count": 231464,
+      "strict_load": true,
+      "synthetic_mixed_length_missing_image_forward": true,
+      "parameters_and_buffers_unchanged": true,
+      "optimizer_updates": 0,
+      "device": "cpu",
+      "torch": "2.7.1+cpu",
+      "source_archive_sha256": "57b3d44181ee2aee5f9024b5e895fce5519510c329e77d3372fae9f51aef226e"
+    }
+  ],
+  "regression_tests": {
+    "run": 116,
+    "passed": 116,
+    "skipped": 0
+  },
+  "evaluation_guard_tests": 10,
+  "scope": "CPU strict loading of six real frozen best checkpoints and original synthetic fixtures; no real data evaluation"
+}
