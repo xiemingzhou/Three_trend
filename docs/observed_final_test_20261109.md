@@ -1,6 +1,27 @@
-# 六组已完成消融的测试集补测
+# 六组已完成消融的测试集补测（139服务器）
 
 本分支 `eval/observed-ablations-test` 从 main 的 `e7b1985f9e08d128adab7aaf2003917f4f11d42f` 建立，只增加评估工具、测试和本指南。模型、损失、训练器、缓存与已有实验文件均沿用原版本。
+
+2026-11-09更新：改为在139服务器完成两个评估阶段。沿用原训练所在服务器、现有环境和共享缓存，保留评估脚本及数值检查阈值。本次仅修改本地指南，服务器检查均为只读；未启动任务、安装依赖或修改服务器文件。
+
+139的个人目录前缀是 `/mnt/share/personal_space/xiemingzhou`，158是 `/mnt/network_data/personal_space/xiemingzhou`。用户当前给助手的服务器写入范围仅为后者，助手没有在139写入。下列139命令供用户手动执行，其中更新评估仓库和生成评估输出会写入139的 `/mnt/share/.../Three_trend_ablation_eval`。
+
+## 158本次失败的原因与处理
+
+失败目录是 `outputs/observed_replay_20261109_142517`。A1已经完成3696条验证预测，失败在逐样本数值核对。数据缓存指纹检查通过，级联ID顺序与标签全部一致，参数及缓冲区检查通过。
+
+| A1核对项目 | 结果 |
+|---|---:|
+| 超过原逐样本误差阈值的预测 | 159 / 3696 |
+| 最大预测绝对差，原始数量尺度 | 0.000087738037109375 |
+| 平均预测绝对差 | 0.000001497128725130498 |
+| 原验证预测重算MSLE，float64 | 0.8601121355568945 |
+| 158验证预测重算MSLE，float64 | 0.8601121356673056 |
+| 两份预测重算MSLE的绝对差 | 约1.10e-10 |
+
+只读检查发现：158此次使用 RTX 4090，139当前使用 NVIDIA RTX PRO 6000 Blackwell Server Edition；两边当前Python均为3.10.22、PyTorch均为2.7.1+cu128、PyG均为2.7.0、torchdiffeq均为0.2.3、NumPy均为1.26.4。原训练报告没有记录GPU型号，不能据此确定训练当时的型号。本次回到原训练所在139服务器重放，仍由完整验证检查判定是否复现。
+
+保留158失败目录，不修改其report或预测文件，不将其作为第二阶段输入。139重新运行第一阶段，使用独立的新输出目录；两个阶段都在139完成。
 
 ## 评估对象
 
@@ -15,7 +36,7 @@
 | A5 | main_upper | e7f426738330c70abee005b91f7056ff06a60be1 | 21 | 0.845378547 |
 | A6 | main_upper_no_graph_gate | 3241eb1799406e0e55068787ab42fca912ead73e | 11 | 0.862193209 |
 
-运行目录全名固定在 `tools/evaluate_observed_ablations.py` 的 `RUNS` 中。A1–A5 在158服务器的 `Three_trend/outputs/`，A6 在 `Three_trend_2/outputs/`；已通过只读检查定位。目录如有迁移，可重复传入 `--run-root` 指定各个 outputs，或用 `--run-dir A6=/完整实验目录` 指定单组。多个同名副本会报错，需明确选择来源。
+运行目录全名固定在 `tools/evaluate_observed_ablations.py` 的 `RUNS` 中。A1–A5 使用139的 `/mnt/share/personal_space/xiemingzhou/projects/Three_trend/outputs/`，A6使用 `/mnt/share/personal_space/xiemingzhou/projects/Three_trend_2/outputs/`。只读检查已确认139能看到现有评估仓库、验证图缓存、A1和A6检查点及原Python环境。目录如有迁移，可重复传入 `--run-root` 指定各个 outputs，或用 `--run-dir A6=/完整实验目录` 指定单组。多个同名副本会报错，需明确选择来源。
 
 ## 为什么不用反复切分支
 
@@ -27,28 +48,35 @@
 
 每阶段核对七份缓存的 SHA256 和字节数，并在全部评估后复核；核对六组训练记录、原选模最小值、检查点元数据、原始数据指纹及输入文件指纹。PyTorch必须与原训练报告的 `2.7.1+cu128` 一致；其他依赖版本记录到报告，数值兼容性由验证集逐样本复现确认。两阶段必须使用同一评估提交、同一数据根目录、同一GPU和完整运行环境。
 
-## 158：准备独立评估目录
+## 139：使用已有独立评估目录
 
-下面操作在158服务器执行。已有 `Three_trend` 和 `Three_trend_2` 只提供只读输入。新 clone 在允许的个人工作区内，无需创建 worktree，也无需切换已有训练目录的分支。
+在本机通过OpenSSH登录139：
 
 ```bash
-cd /mnt/network_data/personal_space/xiemingzhou/projects
-git clone --branch eval/observed-ablations-test \
-  https://github.com/xiemingzhou/Three_trend.git Three_trend_ablation_eval
-cd Three_trend_ablation_eval
-git fetch origin
+ssh -o BatchMode=yes gpu-139
+```
+
+以下均在139执行。共享盘上的 `Three_trend_ablation_eval` 已存在，当前分支是 `eval/observed-ablations-test`，无需再clone。先查看Git状态，确认分支正确、工作区干净，再执行更新。不要同时在158更新这个共享评估仓库。
+
+```bash
+cd /mnt/share/personal_space/xiemingzhou/projects/Three_trend_ablation_eval
 git status --short --branch
+git branch --show-current
+git pull --ff-only origin eval/observed-ablations-test
 
-export TT_EVAL_ROOT=/mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_ablation_eval
-export TT_DATA_ROOT=/mnt/network_data/personal_space/xiemingzhou/projects/Three_trend
-export TT_PYTHON=/mnt/network_data/personal_space/xiemingzhou/envs/xmz_concat/bin/python
+export TT_EVAL_ROOT=/mnt/share/personal_space/xiemingzhou/projects/Three_trend_ablation_eval
+export TT_DATA_ROOT=/mnt/share/personal_space/xiemingzhou/projects/Three_trend
+export TT_PYTHON=/home/xiemingzhou/.conda/envs/xmz_concat/bin/python
 export CUDA_VISIBLE_DEVICES=0
+export PYTHONDONTWRITEBYTECODE=1
 
-"$TT_PYTHON" -c 'import torch, torch_geometric, torchdiffeq; print(torch.__version__); print(torch_geometric.__version__); print(torchdiffeq.__version__); print(torch.cuda.is_available())'
+"$TT_PYTHON" -B -c 'import torch, torch_geometric, torchdiffeq; print(torch.__version__); print(torch_geometric.__version__); print(torchdiffeq.__version__); print(torch.cuda.is_available())'
 nvidia-smi
 ```
 
-选择空闲GPU，并在两个阶段保持 `CUDA_VISIBLE_DEVICES` 一致；脚本内始终使用逻辑 `cuda:0`。使用现有环境，不重新预处理或安装依赖。新 clone 若已存在，先查看它的分支、提交、Git状态和已有评估结果，再决定使用哪个目录；不覆盖现有目录。
+只读检查时139有一张GPU，使用物理0号卡，脚本内为逻辑 `cuda:0`；确认显存和计算资源足够后启动。使用现有环境，不重新预处理或安装依赖。已有 `Three_trend` 和 `Three_trend_2` 提供只读缓存与检查点，不切换它们的分支。
+
+两个阶段必须在139的同一GPU和环境执行，保持上述环境变量一致。若重新登录，重新设置这些变量。验证成功后至测试完成前，不再更新评估仓库。
 
 ## 第一阶段：后台复现六组验证集
 
@@ -56,14 +84,14 @@ nvidia-smi
 cd "$TT_EVAL_ROOT"
 mkdir -p outputs
 TT_STAMP=$(date +%Y%m%d_%H%M%S)
-TT_VALIDATION="$TT_EVAL_ROOT/outputs/observed_replay_$TT_STAMP"
-printf '%s\n' "$TT_VALIDATION" > outputs/observed_validation_path.txt
+TT_VALIDATION="$TT_EVAL_ROOT/outputs/observed_replay_139_$TT_STAMP"
+printf '%s\n' "$TT_VALIDATION" > outputs/observed_validation_139_path.txt
 
 setsid nohup env PYTHONDONTWRITEBYTECODE=1 "$TT_PYTHON" -B -u \
   tools/evaluate_observed_ablations.py \
   --phase validate \
   --run-root "$TT_DATA_ROOT/outputs" \
-  --run-root /mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_2/outputs \
+  --run-root /mnt/share/personal_space/xiemingzhou/projects/Three_trend_2/outputs \
   --data-root "$TT_DATA_ROOT" --device cuda:0 \
   --output "$TT_VALIDATION" \
   > "$TT_VALIDATION.log" 2>&1 < /dev/null &
@@ -77,7 +105,7 @@ echo "LOG=$TT_VALIDATION.log"
 查看进度、每组日志和最终状态：
 
 ```bash
-TT_VALIDATION=$(cat "$TT_EVAL_ROOT/outputs/observed_validation_path.txt")
+TT_VALIDATION=$(cat "$TT_EVAL_ROOT/outputs/observed_validation_139_path.txt")
 tail -n 60 "$TT_VALIDATION.log"
 tail -n 40 "$TT_VALIDATION/A1/worker.log"
 test ! -f "$TT_VALIDATION/report.json" || "$TT_PYTHON" -c \
@@ -85,7 +113,7 @@ test ! -f "$TT_VALIDATION/report.json" || "$TT_PYTHON" -c \
   "$TT_VALIDATION/report.json"
 ```
 
-子进程依次运行 A1–A6，可将 worker.log 路径中的 A1 换成当前组。父日志在一组完成后进入下一组；缓存指纹核对会读取约GB级文件。成功状态必须为 `ALL_VALIDATION_MATCHED_NOT_TESTED`，并有六组结果。
+子进程依次运行 A1–A6，可将 worker.log 路径中的 A1 换成当前组。父日志在一组完成后进入下一组；缓存指纹核对会读取约GB级文件。成功状态必须为 `ALL_VALIDATION_MATCHED_NOT_TESTED`，并有六组结果。若再次失败，回传失败组的worker.log；不修改阈值或report来进入第二阶段。
 
 ## 第二阶段：后台补齐六组测试集
 
@@ -93,7 +121,7 @@ test ! -f "$TT_VALIDATION/report.json" || "$TT_PYTHON" -c \
 
 ```bash
 cd "$TT_EVAL_ROOT"
-TT_VALIDATION=$(cat outputs/observed_validation_path.txt)
+TT_VALIDATION=$(cat outputs/observed_validation_139_path.txt)
 "$TT_PYTHON" -c \
   'import json,sys; r=json.load(open(sys.argv[1])); assert r["status"]=="ALL_VALIDATION_MATCHED_NOT_TESTED"; print(r["status"])' \
   "$TT_VALIDATION/report.json"
@@ -103,8 +131,8 @@ TT_VALIDATION=$(cat outputs/observed_validation_path.txt)
 
 ```bash
 TT_STAMP=$(date +%Y%m%d_%H%M%S)
-TT_TEST="$TT_EVAL_ROOT/outputs/observed_final_test_$TT_STAMP"
-printf '%s\n' "$TT_TEST" > outputs/observed_test_path.txt
+TT_TEST="$TT_EVAL_ROOT/outputs/observed_final_test_139_$TT_STAMP"
+printf '%s\n' "$TT_TEST" > outputs/observed_test_139_path.txt
 
 setsid nohup env PYTHONDONTWRITEBYTECODE=1 "$TT_PYTHON" -B -u \
   tools/evaluate_observed_ablations.py \
@@ -132,7 +160,7 @@ MSLE是 `log2(1+数量)` 的误差；汇总表采用全测试集float64重算值
 ## 查看和停止后台任务
 
 ```bash
-TT_TEST=$(cat "$TT_EVAL_ROOT/outputs/observed_test_path.txt")
+TT_TEST=$(cat "$TT_EVAL_ROOT/outputs/observed_test_139_path.txt")
 tail -n 60 "$TT_TEST.log"
 TT_PID=$(cat "$TT_TEST.pid")
 ps -o pid,pgid,args -p "$TT_PID"
