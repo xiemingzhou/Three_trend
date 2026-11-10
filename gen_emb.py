@@ -19,6 +19,7 @@ import torch
 from torch_geometric.data import Data
 from data_processing.image_media import CascadeImages, encode_image_slots
 from data_processing.image_preprocessing import start_image_preprocessing, finish_image_preprocessing, IMAGE_METADATA
+from data_processing.dataset_protocol import matches_dataset
 
 FLAGS = flags.FLAGS
 flags.DEFINE_integer('cg_emb_dim', 80, 'dim')
@@ -27,6 +28,8 @@ flags.DEFINE_integer('num_s', 2, 'Number of s for spectral graph wavelets.')
 flags.DEFINE_integer('observation_time', 10800, 'Observation time.')
 flags.DEFINE_integer('prediction_time', 86400, 'Observation time.')
 flags.DEFINE_string('data', 'data/Twitter/', 'Dataset path.')
+flags.DEFINE_enum('dataset', '', ['', 'twitter', 'weibo'],
+                  'Explicit raw layout; empty preserves historical path-based selection.')
 flags.DEFINE_enum('image_mode', 'enabled', ['enabled', 'disabled'],
                   'disabled keeps GNN/text/users/times but never reads photos or loads CLIP.')
 
@@ -97,7 +100,7 @@ def get_max_photo_and_global_graph_and_label(filepath, seed):
     all_cascades, all_user_type, all_user_info = pickle.load(fr)
     for key in tqdm(all_cascades):
         all_events = all_cascades[key]
-        if 'hashtag' in FLAGS.data:
+        if matches_dataset('hashtag', FLAGS.dataset, FLAGS.data):
             filtered_events = list(filter(lambda x: x[4] <= FLAGS.observation_time, all_events[1:]))
             if len(filtered_events) < 9:
                 continue
@@ -163,7 +166,7 @@ def get_max_photo_and_global_graph_and_label(filepath, seed):
     gg_emb, id2row = get_global_index_and_embedding(gg)
     print("generated")
 
-    if "weibo" in filepath:
+    if matches_dataset('weibo', FLAGS.dataset, filepath):
         max_photos = 1
 
     with open(filepath + f"global_{FLAGS.observation_time}.pkl", 'wb') as f:
@@ -236,7 +239,7 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
             continue
         if cascades_id_dataset_split[key][2] != datasplit:
             continue
-        if 'hashtag' in FLAGS.data:
+        if matches_dataset('hashtag', FLAGS.dataset, FLAGS.data):
             filtered_events = list(filter(lambda x: x[4] <= FLAGS.observation_time, all_events[1:]))
             if len(filtered_events) < 9:
                 continue
@@ -280,7 +283,7 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
                 cascade_tweet_id += 1
                 cascade_g.add_node(user_str_to_cascade_tweet_id[root_tweet_id])
                 nodes_index.append(user_str_to_cascade_tweet_id[root_tweet_id])
-                if 'weibo' in filepath:
+                if matches_dataset('weibo', FLAGS.dataset, filepath):
                     root_user_info = all_user_info[root_user_id]
                 else:
                     root_user_info = all_user_info[root_user_id][0]
@@ -326,7 +329,7 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
             cascade_temp_pyG_data[0].append(user_str_to_cascade_tweet_id[parent_tweet_id])
             cascade_temp_pyG_data[1].append(user_str_to_cascade_tweet_id[tweet_id])
 
-            if 'weibo' in filepath:
+            if matches_dataset('weibo', FLAGS.dataset, filepath):
                 user_info = all_user_info[user_id]
             else:
                 user_info = all_user_info[user_id][0]

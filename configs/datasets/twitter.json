@@ -1,0 +1,9 @@
+{
+  "dataset": "twitter",
+  "raw_sha256": "7f7aaa865c47abe3ca09da0f287535bba90df09d65fa349a5f9eb721d457bd1c",
+  "raw_bytes": 925310757,
+  "cascades": 24639,
+  "user_schema": "twitter",
+  "image_mode": "enabled",
+  "settings": [[10800, 86400], [3600, 259200], [10800, 259200]]
+}

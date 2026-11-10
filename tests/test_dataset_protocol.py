@@ -1,0 +1,352 @@
+"""Hand-counted dataset invariants and a fake-encoder preparation round trip."""
+import copy
+import hashlib
+import json
+import math
+import pickle
+import shutil
+import tempfile
+import unittest
+from argparse import Namespace
+from collections import Counter
+from pathlib import Path
+from unittest import mock
+
+from data_processing.dataset_protocol import (RUNTIME_VERSIONS, TRAIN_OPTIONS, audit_raw, cache_names, check_runtime_versions,
+    comparison_columns, dataset_config, digest, frozen_splits, matches_dataset, read_raw,
+    task_config, train_arguments, validate_raw_structure, verify_global, verify_graph)
+from data_processing.follower_bins import (follower_value, aggregate_cascade,
+                                           prepare_records as prepare_followers)
+from data_processing.future_labels import FutureLabelIndex, file_source, prepare_records as prepare_targets
+from data_processing.image_preprocessing import start_image_preprocessing, finish_image_preprocessing
+from tools import prepare_dataset as worker
+
+SOURCE = {'path': 'raw.pkl', 'sha256': 'a' * 64, 'bytes': 100}
+
+
+def raw_fixture(count=7, times=(0, 300, 1800, 1801, 3600, 3601, 86400, 86401), schema='weibo'):
+    cascades = {}
+    for i in range(count):
+        cid = str(1000 + i)
+        cascades[cid] = [[cid, '1', 'root timestamp', 'root text', [], []]] + [
+            [cid, '1', f'{cid}r{j}', '2', t, 'repost text', [], []] for j, t in enumerate(times)]
+    users = {'1': [False, 10, 1], '2': [True, 5, 2]}
+    if schema == 'twitter':
+        users = {k: [tuple(v), i] for i, (k, v) in enumerate(users.items())}
+    return cascades, {'1': 0, '2': 1}, users
+
+
+def graph_fixture(raw, frozen, index, followers, split, observation):
+    selected = [(cid, row) for cid, row in frozen.items() if row['split'] == split]
+    parts = [[] for _ in range(9)] + [1, 2, []]
+    for cid, row in selected:
+        times = [t / observation for pos, t in followers['records'][cid]['observed_positions_seconds'] if pos < 100]
+        n = len(times)
+        for k in (0, 1, 4, 5, 6):
+            parts[k].append([[0.] for _ in range(n)])
+        parts[2].append(None)
+        parts[3].append(times)
+        parts[7].append(row['internal_id'])
+        parts[8].append(index[cid]['future_increment'])
+        parts[11].append([[0] for _ in range(n)])
+    return tuple(parts)
+
+
+class DatasetProtocolTests(unittest.TestCase):
+    def test_wrong_mmcas_runtime_is_rejected_without_changing_packages(self):
+        check_runtime_versions(dict(RUNTIME_VERSIONS))
+        with self.assertRaisesRegex(ValueError, 'torch-geometric'):
+            check_runtime_versions({**RUNTIME_VERSIONS, 'torch-geometric': '2.3.1'})
+
+    def test_frozen_production_versions_and_supported_tasks(self):
+        weibo = dataset_config('weibo')
+        self.assertEqual(weibo['cascades'], 5603)
+        self.assertEqual(weibo['raw_bytes'], 398496883)
+        self.assertEqual(weibo['raw_sha256'], '40b583fb1caed2ff0861f45208f25622bcaaf127cd9f49c2c5817b81e2832bbf')
+        for observation in (1800, 3600):
+            task = task_config(weibo, observation, 86400)
+            self.assertEqual(task['boundaries_seconds'][0], observation)
+            self.assertEqual(task['boundaries_seconds'][-1], 86400)
+            self.assertEqual(task['future_bins'], 7)
+        with self.assertRaisesRegex(ValueError, 'Unsupported dataset time'):
+            task_config(weibo, 3600, 259200)
+        self.assertEqual(len(dataset_config('twitter')['settings']), 3)
+
+    def test_explicit_layout_and_all_old_path_defaults(self):
+        self.assertTrue(matches_dataset('weibo', '', 'data/weibo/'))
+        self.assertTrue(matches_dataset('hashtag', '', 'data/hashtag/'))
+        self.assertFalse(matches_dataset('weibo', '', 'data/Twitter/'))
+        self.assertTrue(matches_dataset('weibo', 'weibo', 'data/cache/'))
+        self.assertFalse(matches_dataset('weibo', 'twitter', 'a_weibo_parent/twitter/'))
+        with self.assertRaises(ValueError):
+            matches_dataset('weibo', 'automatic', 'data')
+
+    def test_seed_zero_known_assignment_and_5603_rounding(self):
+        splits = frozen_splits({str(i): None for i in range(10)})
+        self.assertEqual({k for k, v in splits.items() if v['split'] == 'train'}, {'7', '8', '1', '5', '3', '4', '2'})
+        self.assertEqual({k for k, v in splits.items() if v['split'] == 'valid'}, {'0', '9'})
+        self.assertEqual({k for k, v in splits.items() if v['split'] == 'test'}, {'6'})
+        counts = Counter(v['split'] for v in frozen_splits({str(i): None for i in range(5603)}).values())
+        self.assertEqual(dict(counts), {'train': 3923, 'valid': 840, 'test': 840})
+        with self.assertRaisesRegex(ValueError, 'colliding'):
+            frozen_splits({1: None, '1': None})
+
+    def test_weibo_matches_default_twitter_follower_features(self):
+        weibo, twitter = raw_fixture(), raw_fixture(schema='twitter')
+        for observation in (1800, 3600, 10800):
+            a = prepare_followers(weibo, observation, 6, user_schema='weibo')
+            b = prepare_followers(twitter, observation, 6)
+            self.assertEqual(a, b)
+        row = aggregate_cascade('1000', weibo[0]['1000'], weibo[2], 1800, 6, user_schema='weibo')
+        self.assertEqual(row['known_follower_sums'], [20, 0, 0, 0, 0, 5])
+        self.assertEqual(sum(row['event_counts']), 4)
+        self.assertEqual(row['observed_positions_seconds'][-1], (3, 1800.))
+
+    def test_weibo_missing_invalid_zero_and_wrong_layout(self):
+        self.assertEqual(follower_value({}, '1', 'weibo'), (None, 'missing_user'))
+        self.assertEqual(follower_value({'1': [False, 0, 2]}, '1', 'weibo'), (0, None))
+        for v in (-1, True, 1.5, float('nan'), float('inf')):
+            self.assertEqual(follower_value({'1': [False, v, 2]}, '1', 'weibo'), (None, 'invalid_count'))
+        with self.assertRaisesRegex(ValueError, 'Weibo'):
+            follower_value({'1': [(False, 1, 2), 0]}, '1', 'weibo')
+        with self.assertRaisesRegex(ValueError, 'Twitter'):
+            follower_value({'1': [False, 1, 2]}, '1')
+        with self.assertRaisesRegex(ValueError, 'Unknown'):
+            prepare_followers(raw_fixture(), user_schema='guess')
+
+    def test_future_users_cannot_affect_observed_attribute_checks(self):
+        raw = raw_fixture()
+        changed = copy.deepcopy(raw)
+        for events in changed[0].values():
+            for event in events[1:]:
+                if event[4] > 3600:
+                    event[3], event[5] = 'unknown_future_user', None
+        config = dataset_config('weibo')
+        self.assertEqual(validate_raw_structure(raw, config), validate_raw_structure(changed, config))
+        self.assertEqual(audit_raw(raw, SOURCE, config), audit_raw(changed, SOURCE, config))
+
+    def test_audit_keeps_zero_targets_and_identical_window_splits(self):
+        config = dataset_config('weibo')
+        raw = raw_fixture(times=(300, 1800, 1801, 3600, 3601, 86400, 86401))
+        audit = audit_raw(raw, SOURCE, config)
+        self.assertEqual(audit['status'], 'PASS')
+        self.assertEqual(audit['settings']['o1800_p86400']['target_summary']['future_reposts'], 4 * 7)
+        self.assertEqual(audit['settings']['o3600_p86400']['target_summary']['future_reposts'], 2 * 7)
+        empty = audit_raw(raw_fixture(times=()), SOURCE, config)
+        self.assertEqual(empty['settings']['o1800_p86400']['target_summary']['zero_future_cascades'], 7)
+        self.assertEqual(audit['split_identity_sha256'], empty['split_identity_sha256'])
+
+    def test_every_time_boundary_including_cutoff(self):
+        for observation in (1800, 3600):
+            task = task_config(dataset_config('weibo'), observation, 86400)
+            times = sorted([observation] + [v for edge in task['boundaries_seconds'][1:] for v in (edge, edge + .001)])
+            raw = raw_fixture(count=1, times=times)
+            row = prepare_targets(raw[0], SOURCE, observation, 86400)['records']['1000']
+            self.assertEqual(row['future_bin_counts'], [1] + [2] * 6)
+            self.assertEqual(row['future_increment'], 13)
+            self.assertEqual(row['observed_reposts'], 1)
+            self.assertEqual(row['reposts_after_prediction'], 1)
+
+    def test_full_counts_survive_graph_100_event_truncation(self):
+        raw = raw_fixture(times=tuple(range(120)) + (2000, 86400))
+        targets = prepare_targets(raw[0], SOURCE, 1800, 86400)
+        followers = prepare_followers(raw, 1800, user_schema='weibo')
+        self.assertEqual(targets['records']['1000']['observed_reposts'], 120)
+        self.assertEqual(targets['records']['1000']['future_increment'], 2)
+        self.assertEqual(sum(followers['records']['1000']['event_counts']), 121)
+        self.assertEqual(len([p for p, _ in followers['records']['1000']['observed_positions_seconds'] if p < 100]), 100)
+
+    def test_missing_attributes_beyond_graph_prefix_use_existing_follower_mask(self):
+        raw = raw_fixture(times=tuple(range(120)))
+        for events in raw[0].values():
+            for event in events[100:]:
+                event[3] = '999'
+                event[5] = None
+        report = audit_raw(raw, SOURCE, dataset_config('weibo'))
+        self.assertEqual(report['settings']['o1800_p86400']['follower_summary']['missing_user_events'], 21 * 7)
+
+    def test_twitter_audit_keeps_both_prediction_horizons(self):
+        report = audit_raw(raw_fixture(schema='twitter'), SOURCE, dataset_config('twitter'))
+        self.assertEqual(set(report['settings']), {'o10800_p86400', 'o3600_p259200', 'o10800_p259200'})
+
+    def test_invalid_records_are_rejected_without_sorting_or_dropping(self):
+        config = dataset_config('weibo')
+        mutations = [lambda e: e.__setitem__(2, copy.deepcopy(e[1])),
+                     lambda e: e[2].__setitem__(4, -1),
+                     lambda e: e[2].__setitem__(4, float('nan')),
+                     lambda e: e[2].__setitem__(4, '300'),
+                     lambda e: e[2].__setitem__(0, 'missing_parent'),
+                     lambda e: e[0].__setitem__(0, 'wrong_root'),
+                     lambda e: e[1].__setitem__(5, None),
+                     lambda e: e[1].__setitem__(3, 'missing_observed_user')]
+        for mutate in mutations:
+            raw = raw_fixture()
+            mutate(raw[0]['1000'])
+            with self.assertRaises(ValueError):
+                validate_raw_structure(raw, config)
+        with self.assertRaisesRegex(ValueError, 'unordered'):
+            validate_raw_structure(raw_fixture(times=(300, 100)), config)
+
+    def test_wrong_source_rejected_before_unpickling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'raw.pkl'
+            p.write_bytes(b'not-a-pickle')
+            with mock.patch('data_processing.dataset_protocol.pickle.load') as unpickle:
+                with self.assertRaisesRegex(ValueError, 'SHA256/size'):
+                    read_raw(p, dataset_config('weibo'))
+                unpickle.assert_not_called()
+
+    def test_graph_global_labels_prefixes_and_image_masks(self):
+        raw = raw_fixture()
+        frozen = frozen_splits(raw[0])
+        index = FutureLabelIndex(prepare_targets(raw[0], SOURCE, 1800, 86400))
+        followers = prepare_followers(raw, 1800, user_schema='weibo')
+        mapping = {cid: [v['internal_id'], index[cid]['future_increment'], v['split']] for cid, v in frozen.items()}
+        verify_global(mapping, frozen, index)
+        bad = copy.deepcopy(mapping)
+        bad['1000'][2] = 'test'
+        with self.assertRaises(ValueError):
+            verify_global(bad, frozen, index)
+        parts = graph_fixture(raw, frozen, index, followers, 'train', 1800)
+        verify_graph(parts, 'train', frozen, index, followers, 1800, 'disabled')
+        for field, mutate in [(7, lambda x: x.append(x[0])), (8, lambda x: x.__setitem__(0, 999)),
+                              (3, lambda x: x[0].__setitem__(0, .5)),
+                              (11, lambda x: x[0][0].__setitem__(0, 1))]:
+            bad = copy.deepcopy(parts)
+            mutate(bad[field])
+            with self.assertRaises(ValueError):
+                verify_graph(bad, 'train', frozen, index, followers, 1800, 'disabled')
+
+    def test_training_command_preserves_the_confirmed_fixed_recipe(self):
+        for observation in (1800, 3600):
+            args = train_arguments('weibo', Path('/cache'), Path('/new-run'), observation, 86400)
+            parsed = dict(zip(args[::2], args[1::2]))
+            for key, value in TRAIN_OPTIONS.items():
+                self.assertEqual(parsed['--' + key], str(value))
+            self.assertEqual(parsed['--batch-size'], '64')
+            self.assertEqual(parsed['--epochs'], '50')
+            self.assertEqual(parsed['--observed-otreg-strength'], '0.1')
+            self.assertNotIn('--skip-test', args)
+            self.assertNotIn('--training-protocol', args)
+
+    def test_comparison_metrics_known_values_and_undefined_r2(self):
+        rows = [{'popularity': 1., 'target_popularity': t} for t in (0, 3)]
+        m = comparison_columns(.123, rows)
+        self.assertEqual(m['valid_msle'], .123)
+        self.assertEqual(m['test_msle'], 1.)
+        self.assertEqual(m['test_raw_mae'], 1.5)
+        self.assertAlmostEqual(m['test_raw_rmse'], math.sqrt(2.5))
+        self.assertAlmostEqual(m['test_raw_r2'], -1 / 9)
+        expected_mape = ((math.log2(3) - 1) + (math.log2(5) - math.log2(3)) / math.log2(5)) / 2
+        self.assertAlmostEqual(m['test_log_mape'], expected_mape)
+        self.assertIsNone(comparison_columns(0, [{'popularity': 0, 'target_popularity': 0}])['test_raw_r2'])
+        with self.assertRaises(ValueError):
+            comparison_columns(0, [{'popularity': -1, 'target_popularity': 0}])
+
+    def test_preparation_round_trip_and_tampering_guard_with_fake_encoder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = raw_fixture()
+            raw_path = root / 'original.pkl'
+            raw_path.write_bytes(pickle.dumps(raw, protocol=4))
+            source = file_source(raw_path)
+            config = {**dataset_config('weibo'), 'raw_sha256': source['sha256'],
+                      'raw_bytes': source['bytes'], 'cascades': 7}
+            audit = {**audit_raw(raw, source, config), 'commit': 'fixed', 'dataset_config_sha256': digest(config)}
+            audit_path = root / 'audit.json'
+            worker.write(audit_path, audit)
+            args = Namespace(dataset='weibo', raw=raw_path, audit_report=audit_path,
+                output_data=root / 'data/weibo_o1800_p86400', observation=1800, prediction=86400)
+            before = raw_path.read_bytes()
+
+            def fake_encoder(*unused, **kwargs):
+                data = args.output_data
+                frozen = frozen_splits(raw[0])
+                names = cache_names(1800, 86400)
+                index = FutureLabelIndex(worker.load(data / names['target']))
+                followers = worker.load(data / names['follower'])
+                mapping = {cid: [v['internal_id'], index[cid]['future_increment'], v['split']] for cid, v in frozen.items()}
+                worker.dump(data / names['global'], ([], {}, mapping, 1))
+                for split in ('train', 'valid', 'test'):
+                    worker.dump(data / names['graph_' + split], graph_fixture(raw, frozen, index, followers, split, 1800))
+                metadata = start_image_preprocessing(data, 'disabled', 1800, 86400, 100)
+                finish_image_preprocessing(data, metadata)
+
+            # Windows CI may lack symlink privilege. Test the source/target content and relative link argument.
+            def emulate_symlink(path, target, **kwargs):
+                self.assertFalse(Path(target).is_absolute())
+                shutil.copyfile(path.parent / target, path)
+
+            with mock.patch.object(worker, 'ROOT', root), mock.patch.object(worker, 'confirmed_environment', return_value={'synthetic': True}), \
+                    mock.patch.object(Path, 'symlink_to', autospec=True, side_effect=emulate_symlink), \
+                    mock.patch.object(worker.subprocess, 'run', side_effect=fake_encoder) as encoder:
+                worker.prepare(args, config, 'fixed', task_config(config, 1800, 86400))
+                encoder.assert_called_once()
+                prepared, names = worker.prepared(args, config, task_config(config, 1800, 86400))
+                self.assertEqual(prepared['status'], 'COMPLETE')
+                self.assertEqual(raw_path.read_bytes(), before)
+                with self.assertRaisesRegex(ValueError, 'exists'):
+                    worker.prepare(args, config, 'fixed', task_config(config, 1800, 86400))
+                target = args.output_data / names['target']
+                target.write_bytes(target.read_bytes() + b'tampered')
+                with self.assertRaisesRegex(ValueError, 'fingerprints'):
+                    worker.prepared(args, config, task_config(config, 1800, 86400))
+
+    def test_train_rejects_unverified_or_cross_task_cache_without_starting_child(self):
+        task = task_config(dataset_config('weibo'), 1800, 86400)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            validation = folder / 'validation.json'
+            worker.write(validation, {'status': 'PASS', 'real_prior_forward': False})
+            args = Namespace(output=folder / 'new-run', validation_report=validation,
+                dataset='weibo', output_data=folder / 'data', observation=1800, prediction=86400, device='cuda:0')
+            record = {'commit': 'fixed'}
+            with mock.patch.object(worker, 'prepared', return_value=(record, {})), \
+                    mock.patch.object(worker.subprocess, 'run') as child:
+                with self.assertRaisesRegex(ValueError, 'successful validation'):
+                    worker.train(args, dataset_config('weibo'), 'fixed', task)
+                child.assert_not_called()
+            args.output.mkdir()
+            with self.assertRaisesRegex(ValueError, 'output exists'):
+                worker.train(args, dataset_config('weibo'), 'fixed', task)
+
+    def test_summary_checks_ids_recipe_and_preserves_original_run(self):
+        from training.config import model_config
+        raw = raw_fixture()
+        frozen = frozen_splits(raw[0])
+        target = prepare_targets(raw[0], SOURCE, 1800, 86400)
+        task = target['config']
+        test_ids = [cid for cid, row in frozen.items() if row['split'] == 'test']
+        rows = [{'raw_cascade_id': cid, 'target_popularity': target['records'][cid]['future_increment'],
+                 'popularity': 1.} for cid in test_ids]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data, run = root / 'data', root / 'run'
+            data.mkdir(); run.mkdir()
+            files = {'global': {'sha256': 'b' * 64, 'bytes': 123}}
+            report = {'status': 'COMPLETE', 'test': {'cascades': len(rows)}, 'commit': 'fixed',
+                'task_config': task, 'data_identity': files, 'best_epoch': 0, 'best_validation_pop': .5,
+                'test_used_for_selection': False, 'model_config': model_config('variational', task),
+                'objective_weights': {'kl_beta': .4, 'mse_beta': .5},
+                'training_config': {'batch_size': 64, 'lr': .001, 'weight_decay': 1e-6, 'clip_norm': 5.,
+                                    'patience': 10, 'seed': 7, 'max_seq': 100}}
+            worker.write(run / 'report.json', report)
+            worker.write(run / 'test_predictions.json', rows)
+            worker.write(data / 'frozen_split_ids.json', frozen)
+            worker.dump(data / cache_names(1800, 86400)['target'], target)
+            (run / 'history.jsonl').write_text(json.dumps({'epoch': 0, 'optimizer_steps': 2,
+                'validation': {'pop': .5}}) + '\n', encoding='utf-8')
+            before = {f.name: f.read_bytes() for f in run.iterdir()}
+            args = Namespace(dataset='weibo', output=root / 'summary', run_dir=run, output_data=data,
+                             observation=1800, prediction=86400)
+            with mock.patch.object(worker, 'prepared', return_value=({'cache_files': files}, {})):
+                worker.summarize(args, dataset_config('weibo'), 'fixed', task)
+            result = worker.read(args.output / 'comparison_metrics.json')
+            self.assertEqual(result['status'], 'COMPLETE')
+            self.assertEqual(result['optimizer_updates'], 2)
+            self.assertEqual(result['comparison_metrics'], comparison_columns(.5, rows))
+            self.assertEqual(before, {f.name: f.read_bytes() for f in run.iterdir()})
+
+
+if __name__ == '__main__':
+    unittest.main()

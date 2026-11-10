@@ -22,25 +22,36 @@ def boundaries(observation_seconds=10800, bins=6):
     return [observation_seconds * i / bins for i in range(1, bins + 1)]
 
 
-def follower_value(user_info, uid):
-    """Twitter schema: user -> [(verified, followers, following), internal_id]."""
+def follower_value(user_info, uid, user_schema='twitter'):
+    """Read an explicitly selected raw layout; retain the same missing rules."""
+    if user_schema not in ('twitter', 'weibo'):
+        raise ValueError('Unknown user attribute schema')
     uid = precise_id(uid)
     record = user_info.get(uid)
     if record is None and uid.isdecimal() and str(int(uid)) == uid:
         record = user_info.get(int(uid))
     if record is None:
         return None, 'missing_user'
-    if (not isinstance(record, (tuple, list)) or len(record) != 2
-            or not isinstance(record[0], (tuple, list)) or len(record[0]) != 3):
-        raise ValueError(f'Unexpected Twitter user attribute schema for {uid}')
-    value = record[0][1]
+    if user_schema == 'twitter':
+        if (not isinstance(record, (tuple, list)) or len(record) != 2
+                or not isinstance(record[0], (tuple, list)) or len(record[0]) != 3):
+            raise ValueError(f'Unexpected Twitter user attribute schema for {uid}')
+        attributes = record[0]
+    else:
+        if not isinstance(record, (tuple, list)) or len(record) != 3:
+            raise ValueError(f'Unexpected Weibo user attribute schema for {uid}')
+        attributes = record
+    value = attributes[1]
     if (isinstance(value, bool) or not isinstance(value, numbers.Real)
             or not math.isfinite(value) or value < 0 or int(value) != value):
         return None, 'invalid_count'
     return int(value), None
 
 
-def aggregate_cascade(cascade_id, events, user_info, observation_seconds=10800, bins=6):
+def aggregate_cascade(cascade_id, events, user_info, observation_seconds=10800, bins=6,
+                      *, user_schema='twitter'):
+    if user_schema not in ('twitter', 'weibo'):
+        raise ValueError('Unknown user attribute schema')
     edges = boundaries(observation_seconds, bins)
     if not events or len(events[0]) != 6:
         raise ValueError('Expected six-field root event')
@@ -68,7 +79,7 @@ def aggregate_cascade(cascade_id, events, user_info, observation_seconds=10800, 
         index = bisect.bisect_left(edges, seconds)
         counts[index] += 1
         observed_positions.append((position, seconds))
-        value, reason = follower_value(user_info, uid)
+        value, reason = follower_value(user_info, uid, user_schema)
         if reason == 'missing_user':
             missing += 1
         elif reason == 'invalid_count':
@@ -87,7 +98,9 @@ def aggregate_cascade(cascade_id, events, user_info, observation_seconds=10800, 
             'observed_positions_seconds': observed_positions}
 
 
-def prepare_records(raw, observation_seconds=10800, bins=6):
+def prepare_records(raw, observation_seconds=10800, bins=6, *, user_schema='twitter'):
+    if user_schema not in ('twitter', 'weibo'):
+        raise ValueError('Unknown user attribute schema')
     if not isinstance(raw, (tuple, list)) or len(raw) != 3:
         raise ValueError('Expected Twitter (cascades, user_types, user_info)')
     cascades, _, users = raw
@@ -98,7 +111,8 @@ def prepare_records(raw, observation_seconds=10800, bins=6):
         key = precise_id(cid)
         if key in records:
             raise ValueError(f'Canonical cascade ID collision: {key}')
-        records[key] = aggregate_cascade(cid, events, users, observation_seconds, bins)
+        records[key] = aggregate_cascade(cid, events, users, observation_seconds, bins,
+                                         user_schema=user_schema)
     total = sum(sum(r['event_counts']) for r in records.values())
     known = sum(sum(r['known_counts']) for r in records.values())
     return {'schema_version': SCHEMA_VERSION,

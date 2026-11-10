@@ -140,7 +140,7 @@ class ImageMediaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode_image_slots([None, None], 1, lambda p: None, {})
 
-    def write_fixture(self, image_mode):
+    def write_fixture(self, image_mode, dataset=''):
         tree = ast.parse((ROOT/'gen_emb.py').read_text(encoding='utf-8-sig'))
         fn = function_from(tree, 'write_all_cascades')
         # Substitute only pretrained encoder backends; execute the actual event
@@ -158,6 +158,8 @@ class ImageMediaTests(unittest.TestCase):
         b = self.image('100/3/0.jpg')
         self.image('100/4/0.jpg')
         users = {str(i): [(False, 10, 2), i] for i in range(1, 5)}
+        if dataset == 'weibo':
+            users = {key: list(value[0]) for key, value in users.items()}
         with (self.folder/'datasets.pkl').open('wb') as handle:
             pickle.dump(({'100': events}, {u: 0 for u in users}, users), handle)
         calls = []
@@ -171,14 +173,16 @@ class ImageMediaTests(unittest.TestCase):
         class Graph:
             def add_node(self, node): pass
             def add_weighted_edges_from(self, edges): pass
-        namespace = {'pickle': pickle, 'np': np, 'Counter': Counter, 'CascadeImages': CascadeImages,
+        from data_processing.dataset_protocol import matches_dataset
+        namespace = {'matches_dataset': matches_dataset,
+                     'pickle': pickle, 'np': np, 'Counter': Counter, 'CascadeImages': CascadeImages,
                      'encode_image_slots': encode_image_slots, 'load_clip_image_encoder': load_encoder,
                      'get_text_embedding': lambda text: np.ones((1, 768)),
                      'nx': SimpleNamespace(Graph=Graph), 'tqdm': lambda x: x,
                      'torch': SimpleNamespace(tensor=lambda x, dtype=None: np.asarray(x), long=np.int64),
                      'Data': lambda **kw: SimpleNamespace(**kw),
                      'graphwave_alg': lambda *a, **kw: (np.zeros((len(kw['nodes_index']), 40)), None, None),
-                     'FLAGS': SimpleNamespace(data=str(self.folder)+os.sep, observation_time=10800,
+                     'FLAGS': SimpleNamespace(data=str(self.folder)+os.sep, observation_time=10800, dataset=dataset,
                                               max_seq=100, cg_emb_dim=80, num_s=2, image_mode=image_mode)}
         exec(compile(ast.Module(body=[fn], type_ignores=[]), 'actual_writer', 'exec'), namespace)
         no_photos = (patch.object(Path, 'iterdir', side_effect=AssertionError('photos were scanned'))
@@ -190,6 +194,14 @@ class ImageMediaTests(unittest.TestCase):
         with (self.folder/'train_t10800_s100.pkl').open('rb') as handle:
             payload = pickle.load(handle)
         return payload, calls
+
+    def test_explicit_weibo_writer_reads_flat_users_without_path_detection(self):
+        payload, calls = self.write_fixture('disabled', dataset='weibo')
+        self.assertEqual(calls, [])
+        self.assertEqual(payload[4][0], [[0, 10, 2, 0], [1, 10, 2, 0], [2, 10, 2, 0]])
+        self.assertEqual(payload[3], [[0, 100 / 10800, 200 / 10800]])
+        self.assertEqual(payload[8], [1])
+        self.assertEqual(payload[11], [[[0], [0], [0]]])
 
     def test_actual_writer_keeps_cache_schema_masks_and_observed_graph(self):
         payload, calls = self.write_fixture('enabled')

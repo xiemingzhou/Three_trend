@@ -16,6 +16,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--observation', type=float, default=10800)
     parser.add_argument('--bins', type=int, default=6)
+    parser.add_argument('--user-schema', choices=('twitter', 'weibo'), default='twitter')
     args = parser.parse_args()
     if args.output.exists():
         parser.error('Output exists; choose a new path to preserve previous results')
@@ -26,7 +27,9 @@ def main():
             digest.update(block)
         handle.seek(0)
         raw = pickle.load(handle)
-    result = prepare_records(raw, args.observation, args.bins)
+    result = prepare_records(raw, args.observation, args.bins, user_schema=args.user_schema)
+    if args.user_schema != 'twitter':
+        result['config']['user_attribute_schema'] = args.user_schema
     result['source'] = {'path': str(args.raw), 'sha256': digest.hexdigest(),
                         'bytes': args.raw.stat().st_size,
                         'attribute_time': 'not recorded; dataset-level attribute protocol'}

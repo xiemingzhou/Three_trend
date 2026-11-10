@@ -1,0 +1,9 @@
+{
+  "dataset": "weibo",
+  "raw_sha256": "40b583fb1caed2ff0861f45208f25622bcaaf127cd9f49c2c5817b81e2832bbf",
+  "raw_bytes": 398496883,
+  "cascades": 5603,
+  "user_schema": "weibo",
+  "image_mode": "disabled",
+  "settings": [[1800, 86400], [3600, 86400]]
+}
