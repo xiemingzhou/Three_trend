@@ -140,7 +140,7 @@ class ImageMediaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode_image_slots([None, None], 1, lambda p: None, {})
 
-    def write_fixture(self, image_mode, dataset=''):
+    def write_fixture(self, image_mode, dataset='twitter', encoder_error=False):
         tree = ast.parse((ROOT/'gen_emb.py').read_text(encoding='utf-8-sig'))
         fn = function_from(tree, 'write_all_cascades')
         # Substitute only pretrained encoder backends; execute the actual event
@@ -173,27 +173,55 @@ class ImageMediaTests(unittest.TestCase):
         class Graph:
             def add_node(self, node): pass
             def add_weighted_edges_from(self, edges): pass
+        opened_raw = []
+        def tracked_open(path, mode='r', *args, **kwargs):
+            handle = open(path, mode, *args, **kwargs)
+            if Path(path).name == 'datasets.pkl' and mode == 'rb':
+                opened_raw.append(handle)
+            return handle
+        def graphwave(*args, **kwargs):
+            if encoder_error:
+                raise RuntimeError('intentional encoder failure after raw load')
+            return np.zeros((len(kwargs['nodes_index']), 40)), None, None
         from data_processing.dataset_protocol import matches_dataset
         namespace = {'matches_dataset': matches_dataset,
+                     'open': tracked_open,
                      'pickle': pickle, 'np': np, 'Counter': Counter, 'CascadeImages': CascadeImages,
                      'encode_image_slots': encode_image_slots, 'load_clip_image_encoder': load_encoder,
                      'get_text_embedding': lambda text: np.ones((1, 768)),
                      'nx': SimpleNamespace(Graph=Graph), 'tqdm': lambda x: x,
                      'torch': SimpleNamespace(tensor=lambda x, dtype=None: np.asarray(x), long=np.int64),
                      'Data': lambda **kw: SimpleNamespace(**kw),
-                     'graphwave_alg': lambda *a, **kw: (np.zeros((len(kw['nodes_index']), 40)), None, None),
+                     'graphwave_alg': graphwave,
                      'FLAGS': SimpleNamespace(data=str(self.folder)+os.sep, observation_time=10800, dataset=dataset,
                                               max_seq=100, cg_emb_dim=80, num_s=2, image_mode=image_mode)}
         exec(compile(ast.Module(body=[fn], type_ignores=[]), 'actual_writer', 'exec'), namespace)
         no_photos = (patch.object(Path, 'iterdir', side_effect=AssertionError('photos were scanned'))
                      if image_mode == 'disabled' else nullcontext())
         with redirect_stdout(io.StringIO()), no_photos:
-            namespace['write_all_cascades'](str(self.folder)+os.sep, np.zeros((4, 40)),
-                                            {i: i-1 for i in range(1, 5)}, {'100': [0, 1, 'train']},
-                                            1 if image_mode == 'disabled' else 2, 'train')
+            try:
+                namespace['write_all_cascades'](str(self.folder)+os.sep, np.zeros((4, 40)),
+                                                {i: i-1 for i in range(1, 5)}, {'100': [0, 1, 'train']},
+                                                1 if image_mode == 'disabled' else 2, 'train')
+            finally:
+                self.assertTrue(opened_raw and all(handle.closed for handle in opened_raw),
+                                'Raw pickle handles must close before encoding and exception cleanup')
         with (self.folder/'train_t10800_s100.pkl').open('rb') as handle:
             payload = pickle.load(handle)
         return payload, calls
+
+    def test_twitter_writer_is_independent_of_weibo_parent_directory_name(self):
+        with tempfile.TemporaryDirectory(prefix='contains_weibo_', dir=self.temp_root) as folder:
+            with patch.object(self, 'folder', Path(folder)):
+                for mode in ('enabled', 'disabled'):
+                    with self.subTest(image_mode=mode):
+                        payload, _ = self.write_fixture(mode)
+                        self.assertEqual(payload[4][0], [[0, 10, 2, 0], [1, 10, 2, 0], [2, 10, 2, 0]])
+                        self.assertEqual(payload[8], [1])
+
+    def test_writer_closes_raw_file_when_encoder_raises(self):
+        with self.assertRaisesRegex(RuntimeError, 'intentional encoder failure'):
+            self.write_fixture('disabled', encoder_error=True)
 
     def test_explicit_weibo_writer_reads_flat_users_without_path_detection(self):
         payload, calls = self.write_fixture('disabled', dataset='weibo')

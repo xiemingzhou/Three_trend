@@ -209,8 +209,8 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
 
     cascade_pyG_data = list()
 
-    fr = open(filepath + 'datasets.pkl', 'rb')
-    all_cascades, all_user_type, all_user_info = pickle.load(fr)
+    with open(filepath + 'datasets.pkl', 'rb') as fr:
+        all_cascades, all_user_type, all_user_info = pickle.load(fr)
 
 
     t_o = FLAGS.observation_time
