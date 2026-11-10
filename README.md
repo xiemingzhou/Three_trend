@@ -1,5 +1,7 @@
 # Three_trend
 
+2026-11-10：main合入Twitter两组72小时任务工具，并增加统一Twitter/Weibo数据入口。Weibo使用当前5603条版本，158准备两套缓存，分别在158运行0.5h→24h、151运行1h→24h；只做数据读取和任务准备适配，模型、损失及训练引擎与Twitter 1h→72h的`adebb93`保持一致。原Twitter命令继续可用。完整环境、分阶段nohup命令、日志/PID和结果回传见[Weibo两服务器操作说明](docs/weibo_training_158_151.md)。本地检查与尚未执行的服务器验证在说明中分别记录。
+
 2026-11-04：观测ConCat ODE能量正则新增`--observed-otreg-strength`参数，默认0.1保留历史行为；与MMCas系数对照时显式传0.0001。实际值写入运行／检查点，旧缺字段按0.1恢复，改变系数需独立新训练。观测容差仍为1e-6，其他损失、图方向和未来精度不变；后台命令见[观测ODE正则参数说明](docs/observed_ode_regularization.md)。
 
 2026-11-03：按用户要求，将此前的双向属性图代码及说明单独cherry-pick到main。一级帖内属性图默认补齐外围到中心的反向边，二级级联图、ConCat、粉丝TCN和三路融合保持原样；历史检查点按单向解释，现有预编码缓存可复用。先验最终标量直接监督及其额外诊断仍保留在`feat/prior-popularity-supervision`分支，本次main未引入；main的后台运行与兼容规则见[双向属性图说明](docs/bidirectional_attribute_graph.md)。
