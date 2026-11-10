@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from data_processing.dataset_protocol import (RUNTIME_VERSIONS, TRAIN_OPTIONS, audit_raw, cache_names, check_runtime_versions,
-    comparison_columns, dataset_config, digest, frozen_splits, matches_dataset, read_raw,
+    comparison_columns, dataset_config, digest, frozen_splits, graph_user_key, matches_dataset, read_raw,
     task_config, train_arguments, validate_raw_structure, verify_global, verify_graph)
 from data_processing.follower_bins import (follower_value, aggregate_cascade,
                                            prepare_records as prepare_followers)
@@ -53,6 +53,38 @@ def graph_fixture(raw, frozen, index, followers, split, observation):
 
 
 class DatasetProtocolTests(unittest.TestCase):
+    def test_weibo_graph_keys_preserve_anonymous_ids_and_twitter_stays_numeric(self):
+        self.assertEqual(graph_user_key('uid_A9', 'weibo', 'data/cache'), 'uid_A9')
+        self.assertEqual(graph_user_key('001', 'weibo', 'data/cache'), '001')
+        self.assertEqual(graph_user_key('001', 'twitter', 'data/cache'), 1)
+        self.assertEqual(graph_user_key('uid_A9', '', 'data/weibo/'), 'uid_A9')
+        with self.assertRaises(ValueError):
+            graph_user_key(1.5, 'weibo', 'data/cache')
+
+    def test_anonymous_weibo_users_and_cascades_keep_raw_identity_and_counts(self):
+        raw = raw_fixture()
+        uid_map = {'1': 'user_A9', '2': 'user_bQ2'}
+        cascades = {}
+        for i, (cid, events) in enumerate(raw[0].items()):
+            new_cid = 'QiGSk9B9G' if i == 0 else cid
+            events = copy.deepcopy(events)
+            events[0][0], events[0][1] = new_cid, uid_map['1']
+            for event in events[1:]:
+                event[0], event[1], event[3] = new_cid, uid_map['1'], uid_map['2']
+            cascades[new_cid] = events
+        anonymous = (cascades, {uid_map[k]: v for k, v in raw[1].items()},
+                     {uid_map[k]: v for k, v in raw[2].items()})
+        report = audit_raw(anonymous, SOURCE, dataset_config('weibo'))
+        self.assertEqual(report['structure']['non_numeric_observed_user_ids'], 2)
+        original = prepare_targets(raw[0], SOURCE, 1800, 86400)
+        actual = prepare_targets(anonymous[0], SOURCE, 1800, 86400)
+        self.assertEqual(actual['records']['QiGSk9B9G']['future_increment'],
+                         original['records']['1000']['future_increment'])
+        self.assertEqual(actual['records']['QiGSk9B9G']['root_user_id'], 'user_A9')
+        follower = prepare_followers(anonymous, 1800, user_schema='weibo')
+        self.assertEqual(follower['records']['QiGSk9B9G']['known_follower_sums'], [20, 0, 0, 0, 0, 5])
+        self.assertIn('QiGSk9B9G', frozen_splits(anonymous[0]))
+
     def test_wrong_mmcas_runtime_is_rejected_without_changing_packages(self):
         check_runtime_versions(dict(RUNTIME_VERSIONS))
         with self.assertRaisesRegex(ValueError, 'torch-geometric'):

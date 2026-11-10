@@ -1,5 +1,6 @@
 """Hand image associations, historical invariance and real cache-writer flow."""
 import ast
+import copy
 from collections import Counter
 from contextlib import nullcontext, redirect_stdout
 import io
@@ -33,6 +34,31 @@ def repost(tid='101', uid='2', seconds=100, urls=('A',)):
 
 def function_from(tree, name):
     return next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+
+
+def execute_global_index(fn, nodes, edges, dataset):
+    """Run the actual graph indexing function; replace only neural backend/tensor allocation."""
+    from data_processing.dataset_protocol import matches_dataset, graph_user_key
+    class InputGraph:
+        def nodes(self): return nodes
+        def edges(self): return edges
+    class Tensor:
+        def __init__(self, value): self.value = np.asarray(value)
+        def t(self): return self.value.T
+    captured = {}
+    class NetSMF:
+        def __init__(self, *args): captured['arguments'] = args
+        def forward(self, graph):
+            captured['edges'] = graph.edge_index
+            return np.arange(len(nodes) * 40).reshape(len(nodes), 40)
+    namespace = {'matches_dataset': matches_dataset, 'graph_user_key': graph_user_key,
+                 'FLAGS': SimpleNamespace(dataset=dataset, data='data/cache', cg_emb_dim=80),
+                 'torch': SimpleNamespace(tensor=Tensor), 'Graph': lambda **kw: SimpleNamespace(**kw),
+                 'NetSMF': NetSMF}
+    exec(compile(ast.Module(body=[copy.deepcopy(fn)], type_ignores=[]), 'actual_global_index', 'exec'), namespace)
+    with redirect_stdout(io.StringIO()):
+        embedding, mapping = namespace['get_global_index_and_embedding'](InputGraph())
+    return embedding, mapping, captured
 
 
 class ImageMediaTests(unittest.TestCase):
@@ -140,7 +166,7 @@ class ImageMediaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode_image_slots([None, None], 1, lambda p: None, {})
 
-    def write_fixture(self, image_mode, dataset='twitter', encoder_error=False):
+    def write_fixture(self, image_mode, dataset='twitter', encoder_error=False, anonymous=False):
         tree = ast.parse((ROOT/'gen_emb.py').read_text(encoding='utf-8-sig'))
         fn = function_from(tree, 'write_all_cascades')
         # Substitute only pretrained encoder backends; execute the actual event
@@ -160,8 +186,15 @@ class ImageMediaTests(unittest.TestCase):
         users = {str(i): [(False, 10, 2), i] for i in range(1, 5)}
         if dataset == 'weibo':
             users = {key: list(value[0]) for key, value in users.items()}
+        uid_map = {str(i): (f'anon_u{i}Q' if anonymous else str(i)) for i in range(1, 5)}
+        cid = 'QiGSk9B9G' if anonymous else '100'
+        if anonymous:
+            events[0][0], events[0][1] = cid, uid_map['1']
+            for event in events[1:]:
+                event[0], event[1], event[3] = cid, uid_map['1'], uid_map[event[3]]
+            users = {uid_map[k]: value for k, value in users.items()}
         with (self.folder/'datasets.pkl').open('wb') as handle:
-            pickle.dump(({'100': events}, {u: 0 for u in users}, users), handle)
+            pickle.dump(({cid: events}, {u: 0 for u in users}, users), handle)
         calls = []
         def encode(path):
             calls.append(path)
@@ -183,8 +216,8 @@ class ImageMediaTests(unittest.TestCase):
             if encoder_error:
                 raise RuntimeError('intentional encoder failure after raw load')
             return np.zeros((len(kwargs['nodes_index']), 40)), None, None
-        from data_processing.dataset_protocol import matches_dataset
-        namespace = {'matches_dataset': matches_dataset,
+        from data_processing.dataset_protocol import matches_dataset, graph_user_key
+        namespace = {'matches_dataset': matches_dataset, 'graph_user_key': graph_user_key,
                      'open': tracked_open,
                      'pickle': pickle, 'np': np, 'Counter': Counter, 'CascadeImages': CascadeImages,
                      'encode_image_slots': encode_image_slots, 'load_clip_image_encoder': load_encoder,
@@ -201,7 +234,8 @@ class ImageMediaTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()), no_photos:
             try:
                 namespace['write_all_cascades'](str(self.folder)+os.sep, np.zeros((4, 40)),
-                                                {i: i-1 for i in range(1, 5)}, {'100': [0, 1, 'train']},
+                                                {graph_user_key(uid_map[str(i)], dataset, self.folder): i-1
+                                                 for i in range(1, 5)}, {cid: [0, 1, 'train']},
                                                 1 if image_mode == 'disabled' else 2, 'train')
             finally:
                 self.assertTrue(opened_raw and all(handle.closed for handle in opened_raw),
@@ -230,6 +264,16 @@ class ImageMediaTests(unittest.TestCase):
         self.assertEqual(payload[3], [[0, 100 / 10800, 200 / 10800]])
         self.assertEqual(payload[8], [1])
         self.assertEqual(payload[11], [[[0], [0], [0]]])
+
+    def test_actual_weibo_writer_accepts_anonymous_user_and_cascade_ids(self):
+        payload, calls = self.write_fixture('disabled', dataset='weibo', anonymous=True)
+        self.assertEqual(calls, [])
+        self.assertEqual(payload[4][0], [[0, 10, 2, 0], [1, 10, 2, 0], [2, 10, 2, 0]])
+        self.assertEqual(payload[8], [1])
+        self.assertEqual(payload[11], [[[0], [0], [0]]])
+        with (self.folder / 'datasets.pkl').open('rb') as handle:
+            raw = pickle.load(handle)
+        self.assertEqual(raw[0]['QiGSk9B9G'][0][1], 'anon_u1Q')
 
     def test_actual_writer_keeps_cache_schema_masks_and_observed_graph(self):
         payload, calls = self.write_fixture('enabled')
@@ -270,13 +314,41 @@ class ImageMediaTests(unittest.TestCase):
 
 
 class PreprocessingBoundaryTests(unittest.TestCase):
+    def test_actual_global_index_preserves_twitter_and_supports_string_weibo_nodes(self):
+        previous = ast.parse(subprocess.check_output(['git', 'show', f'{BASE}:gen_emb.py'], cwd=ROOT).decode('utf-8-sig'))
+        current = ast.parse((ROOT / 'gen_emb.py').read_text(encoding='utf-8-sig'))
+        old = execute_global_index(function_from(previous, 'get_global_index_and_embedding'),
+                                   ['10', '20', '30'], [('30', '10')], 'twitter')
+        new = execute_global_index(function_from(current, 'get_global_index_and_embedding'),
+                                   ['10', '20', '30'], [('30', '10')], 'twitter')
+        self.assertEqual(old[1], new[1])
+        np.testing.assert_array_equal(old[0], new[0])
+        np.testing.assert_array_equal(old[2]['edges'], new[2]['edges'])
+        self.assertEqual(old[2]['arguments'], new[2]['arguments'])
+        weibo = execute_global_index(function_from(current, 'get_global_index_and_embedding'),
+                                     ['user_A', 'user_B', 'user_C'], [('user_C', 'user_A')], 'weibo')
+        self.assertEqual(weibo[1], {'user_A': 0, 'user_B': 1, 'user_C': 2})
+        np.testing.assert_array_equal(new[2]['edges'], weibo[2]['edges'])
+        np.testing.assert_array_equal(new[0], weibo[0])
+        with self.assertRaisesRegex(ValueError, 'collide'):
+            execute_global_index(function_from(current, 'get_global_index_and_embedding'), [1, '1'], [], 'weibo')
+
     def test_graph_user_text_time_label_and_split_calculations_unchanged(self):
         previous = ast.parse(subprocess.check_output(
             ['git', '-c', f'safe.directory={ROOT.as_posix()}', 'show', f'{BASE}:gen_emb.py'],
             cwd=ROOT).decode('utf-8-sig'))
         current = ast.parse((ROOT/'gen_emb.py').read_text(encoding='utf-8-sig'))
-        for name in ('get_cascades_num', 'get_global_index_and_embedding'):
+        for name in ('get_cascades_num',):
             self.assertEqual(ast.dump(function_from(previous, name)), ast.dump(function_from(current, name)))
+        # For this historical Twitter AST check, normalize only the new Weibo key adapter.
+        # The actual old/new global-index runtime comparison above checks numeric-key parity.
+        class TwitterKeyLookup(ast.NodeTransformer):
+            def visit_Call(self, node):
+                self.generic_visit(node)
+                if isinstance(node.func, ast.Name) and node.func.id == 'graph_user_key':
+                    return ast.Call(func=ast.Name(id='int', ctx=ast.Load()), args=[node.args[0]], keywords=[])
+                return node
+        current = TwitterKeyLookup().visit(current)
         important = {'label', 'gg', 'cascade_id', 'cascades_tweet_ids', 'cascades_id_dataset_split',
                      'cascade_temp_global_data', 'cascade_temp_local_data', 'cascade_temp_time_data',
                      'cascade_temp_user_data', 'cascade_temp_text_data', 'cascade_g', 'cascade_edge_list',

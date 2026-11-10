@@ -19,7 +19,7 @@ import torch
 from torch_geometric.data import Data
 from data_processing.image_media import CascadeImages, encode_image_slots
 from data_processing.image_preprocessing import start_image_preprocessing, finish_image_preprocessing, IMAGE_METADATA
-from data_processing.dataset_protocol import matches_dataset
+from data_processing.dataset_protocol import matches_dataset, graph_user_key
 
 FLAGS = flags.FLAGS
 flags.DEFINE_integer('cg_emb_dim', 80, 'dim')
@@ -61,7 +61,9 @@ def get_cascades_num(filepath):
 
 
 def get_global_index_and_embedding(gg):
-    ids = [int(id) for id in gg.nodes()]
+    ids = [graph_user_key(id, FLAGS.dataset, FLAGS.data) for id in gg.nodes()]
+    if matches_dataset('weibo', FLAGS.dataset, FLAGS.data) and len(ids) != len(set(ids)):
+        raise ValueError('Canonical Weibo user IDs collide; do not merge distinct raw graph nodes')
     id2row = dict()
     edges = []
     i = 0
@@ -69,7 +71,7 @@ def get_global_index_and_embedding(gg):
         id2row[id] = i
         i += 1
     for edge in gg.edges():
-        node1, node2 = id2row[int(edge[0])], id2row[int(edge[1])]
+        node1, node2 = (id2row[graph_user_key(uid, FLAGS.dataset, FLAGS.data)] for uid in edge)
         edges.append([node1, node2])
 
     tensor_edges = torch.tensor(edges).t()
@@ -278,7 +280,7 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
                 root_tweet_id, root_user_id, timestamps, root_text, root_photo,_ = event
 
 
-                cascade_temp_global_data.append(gg_emb[id2row[int(root_user_id)]])
+                cascade_temp_global_data.append(gg_emb[id2row[graph_user_key(root_user_id, FLAGS.dataset, filepath)]])
                 user_str_to_cascade_tweet_id[root_tweet_id] = cascade_tweet_id
                 cascade_tweet_id += 1
                 cascade_g.add_node(user_str_to_cascade_tweet_id[root_tweet_id])
@@ -289,7 +291,7 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
                     root_user_info = all_user_info[root_user_id][0]
 
                 root_user_type = all_user_type[root_user_id]
-                cascade_temp_user_data.append([id2row[int(root_user_id)], root_user_info[1], root_user_info[2], root_user_type])
+                cascade_temp_user_data.append([id2row[graph_user_key(root_user_id, FLAGS.dataset, filepath)], root_user_info[1], root_user_info[2], root_user_type])
 
 
                 cascade_temp_time_data.append(0)
@@ -316,7 +318,7 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
                 continue
 
 
-            cascade_temp_global_data.append(gg_emb[id2row[int(user_id)]])
+            cascade_temp_global_data.append(gg_emb[id2row[graph_user_key(user_id, FLAGS.dataset, filepath)]])
 
 
             user_str_to_cascade_tweet_id[tweet_id] = cascade_tweet_id
@@ -335,7 +337,7 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
                 user_info = all_user_info[user_id][0]
             user_type = all_user_type[user_id]
             cascade_temp_user_data.append(
-                [id2row[int(user_id)], user_info[1], user_info[2], user_type])
+                [id2row[graph_user_key(user_id, FLAGS.dataset, filepath)], user_info[1], user_info[2], user_type])
 
 
             cascade_temp_time_data.append(time_diff / t_o)

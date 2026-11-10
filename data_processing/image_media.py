@@ -53,7 +53,7 @@ class CascadeImages:
                 continue
             if not isinstance(urls, (list, tuple)) or not all(isinstance(url, str) for url in urls):
                 raise ValueError('Expected media URL list, not a presence flag')
-            if any(not str(value).isdecimal() for value in (tid, uid)):
+            if use_images and any(not str(value).isdecimal() for value in (tid, uid)):
                 raise ValueError('Expected decimal tweet/user IDs')
             rows.append((position, str(tid), str(uid), tuple(urls)))
         if not use_images:

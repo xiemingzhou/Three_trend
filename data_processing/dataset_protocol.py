@@ -50,6 +50,15 @@ def matches_dataset(name, selected, path):
     return name == selected if selected else name in str(path)
 
 
+def graph_user_key(uid, selected, path):
+    """Weibo IDs may be anonymized strings; only graph row indices are numeric."""
+    if matches_dataset('weibo', selected, path):
+        key = precise_id(uid)
+        require(bool(key), 'Empty Weibo user ID')
+        return key
+    return int(uid)  # Preserve the original Twitter graph-key convention.
+
+
 def task_config(config, observation, prediction):
     require([observation, prediction] in config['settings'], 'Unsupported dataset time setting')
     return make_config(observation, prediction, 7)
@@ -84,6 +93,7 @@ def validate_raw_structure(raw, config):
     maximum_observation = max(pair[0] for pair in config['settings'])
     maximum_time = 0.
     checked_users = set()
+    canonical_users = {}
     events_total = 0
     for cid, events in cascades.items():
         require(isinstance(events, (list, tuple)) and bool(events)
@@ -116,7 +126,13 @@ def validate_raw_structure(raw, config):
             if seconds > maximum_observation:
                 continue  # Never look up future users to construct observed features.
             precise = precise_id(uid)
-            require(precise.isdecimal(), f'{cid}: existing graph encoder requires numeric user IDs')
+            if config['user_schema'] == 'weibo':
+                require(bool(precise), f'{cid}: empty Weibo user ID')
+                require(precise not in canonical_users or canonical_users[precise] == uid,
+                        f'{cid}: colliding canonical Weibo user IDs')
+                canonical_users[precise] = uid
+            else:
+                require(precise.isdecimal(), f'{cid}: existing Twitter graph encoder requires numeric user IDs')
             if position >= 100:
                 continue  # Attributes/text beyond the retained graph are handled by follower missing rules.
             require(isinstance(text, str), f'{cid}: observed text is not a string')
@@ -138,6 +154,7 @@ def validate_raw_structure(raw, config):
             checked_users.add(uid)
     return {'cascades': len(cascades), 'events_including_roots': events_total,
             'observed_user_records_checked': len(checked_users),
+            'non_numeric_observed_user_ids': sum(not key.isdecimal() for key in canonical_users),
             'maximum_recorded_relative_seconds': maximum_time}
 
 
