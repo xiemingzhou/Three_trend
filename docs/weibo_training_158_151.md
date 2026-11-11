@@ -1,6 +1,6 @@
 # main统一数据入口：Weibo在158和151的准备、训练与回传
 
-更新：2026-11-10。本页对应《main统一接入Weibo：三次提交、两组训练》。代码已经在本地实现；下述服务器命令由用户分阶段启动，本轮未在服务器执行。
+更新于2026-11-11。两组Weibo任务共用一次审计产出的去重文件。下述服务器命令由用户分阶段启动。
 
 ## 1. 实验定义与已完成检查
 
@@ -10,7 +10,7 @@
 | SHA256 | `40b583fb1caed2ff0861f45208f25622bcaaf127cd9f49c2c5817b81e2832bbf` |
 | 158任务 | 观测0—1800秒，预测(1800,86400]新增转发 |
 | 151任务 | 观测0—3600秒，预测(3600,86400]新增转发 |
-| 标签 | 完整原始记录，根帖不计标签，零标签保留；未来7个等宽箱 |
+| 标签 | 用去重后的完整事件列表计数，根帖不计标签，零标签保留，未来7个等宽箱 |
 | 粉丝 | 6个观测箱，根帖及重复用户按原事件规则计入；缺失值使用原规则 |
 | 模态 | 用户、文本、结构；图片disabled，保留槽位和缺图mask |
 | 划分 | 原预处理seed=0；两个窗口冻结相同ID；预计train/valid/test=3923/840/840 |
@@ -20,15 +20,15 @@
 | 损失与精度 | KL=0.4、重构=0.5、观测正则0.1、未来ODE rtol=1e-5/atol=1e-7 |
 | 评价 | 验证集选best；训练结束加载best，单次固定ID噪声先验完成一次最终测试 |
 
-时间来源：Jing等《Modeling Multimodal Information Cascade on Social Media with Interpretable Mixture of Experts》，第5.2.1节，PDF第6页、印刷页9762。学生上手指南没有给出Weibo专用时间配置。
+两组窗口长度参照Jing等《Modeling Multimodal Information Cascade on Social Media with Interpretable Mixture of Experts》第5.2.1节，PDF第6页、印刷页9762。学生上手指南没有给出Weibo专用时间配置。实验沿用pickle保存的相对秒数及时间零点。已查阅的生成脚本以第一条有效转发或替代根节点的转发为零点，实验结果按当前文件的时间起点报告。
 
 训练配方参照Twitter 1h→72h的`adebb93`。本次没有修改`model/`、`training/`或`tools/train_trends.py`；变化在数据读取、准备工具、测试和本页。现有Twitter命令继续有效，原模型权重文件仍按原提交和配置解释。
 
-本地结果：139项测试中106通过、33项因缺少Torch/PyG等神经依赖跳过，0失败；包含原Twitter图片写出、真实Weibo写出循环、完整标签/粉丝统计、固定划分、缓存篡改拒绝和指标汇总测试。新启动脚本语法通过。真实全量缓存及CUDA前向尚未执行，不将这些本地结果代替服务器验证。
+本地运行142项测试，109项通过，33项因缺少神经运行依赖跳过。测试核对了重复ID按原位置保留最后一条、根帖ID冲突、两个窗口共用去重文件、观测与未来计数、来源指纹校验和Twitter审计行为。真实全量审计、缓存准备及CUDA前向由服务器分阶段验证。
 
 服务器单元测试回传后修正：图片测试的Twitter假数据现在显式选择Twitter格式，避免父目录`Three_trend_weibo`触发历史路径推断；真实写出函数读取原始pickle后立即关闭文件句柄，避免异常清理期间仍持有源文件。新增含weibo父目录的两种图片模式测试及编码器异常后的句柄释放测试。该修复不改变模型、损失、标签或预编码结果；真实服务器复测待用户执行。
 
-服务器审计回传后修正：Weibo允许匿名字符串用户ID，级联ID和用户ID保持原值。全局图只将用户键映射为连续整数行号，再交给原结构编码算法；不把匿名ID强转成数字。无图模式不做图片目录的数字ID校验，也不扫描图片、加载CLIP。预处理仍负责转发结构、用户属性、文本、粉丝特征和时间标签。新增匿名ID审计及真实写出测试，并用同一数字ID输入核对Twitter新旧全局图映射、边和编码器参数一致。模型、损失及训练引擎相对`adebb93`无差异；全量服务器审计仍需重新执行。
+Weibo用用户主页链接查找用户属性和粉丝数，例如`https://weibo.com/u/3081653031`。全局图用链接识别用户，再映射为连续整数行号交给结构编码器。事件去重按同一级联内的转发事件ID处理，用户链接和级联ID原样保留。
 
 ## 2. 两台服务器的公共准备
 
@@ -125,11 +125,11 @@ tail -n 60 -f "$TEST_LOG"
 
 日志是`$TEST_LOG`，PID为`$TEST_LOG.pid`。查看末尾的Ran/OK及跳过原因；出现ERROR或FAIL时先保留日志处理，不启动正式训练。`tail -f`中Ctrl+C只退出查看。
 
-## 3. 158只读审计一次，再分别准备两个窗口
+## 3. 在158审计并生成一份去重文件，再分别准备两个窗口
 
 以下inspect和prepare都在158执行。长任务均后台运行；每次只启动一个阶段，完成后再执行下一段。
 
-### 3.1 审计原始文件，只输出摘要
+### 3.1 审计原始文件并保存去重副本
 
 ```bash
 bash tools/launch_dataset.sh inspect weibo
@@ -154,7 +154,9 @@ export TT_AUDIT_REPORT="/粘贴本次OUTPUT完整路径/report.json"
 cat "$TT_AUDIT_REPORT"
 ```
 
-报告只含数量、字段检查、时间范围、两组标签分布、粉丝覆盖和划分指纹，不导出原始文本。需为PASS且级联数为5603。重复事件、无效时间、保留图的父节点缺失或不兼容字段会中止，不会自动删样本或排序。计数只代表已提供记录，不证明采集完整覆盖24小时。
+报告需为PASS且级联数为5603。审计按同一级联内的转发事件ID去重，保留原列表中最后出现的记录。例如下标49、50、51重复时保留51，保留记录仍按原顺序排列。根帖保留。转发ID与根帖ID冲突、无效时间、保留图的父节点缺失或不兼容字段会中止审计。
+
+`report.json`记录原始指纹`original_source`和去重文件指纹`source`。`deduplication`列出受影响级联数、重复ID组数、删除记录数和两个窗口各自减少的观测转发数及未来转发数。同目录的`weibo_deduplicated.pkl`供两次prepare使用。保留报告和去重文件，两个窗口都指向同一个`TT_AUDIT_REPORT`。报告中的计数覆盖文件提供的记录。
 
 ### 3.2 准备半小时缓存
 
@@ -169,7 +171,7 @@ bash tools/launch_dataset.sh prepare weibo 1800
 cat "$TT_CACHE/dataset_preparation.json"
 ```
 
-缓存内包含图/global、粉丝、完整未来标签、图片模式记录和`frozen_split_ids.json`。原始文件使用相对符号链接，两台前缀不同也可读取；不修改原始文件。不读取图库或加载CLIP，BERT仅使用本机缓存，缺权重时停止。
+缓存内包含图/global、粉丝、完整未来标签、图片模式记录和`frozen_split_ids.json`。两组缓存的`datasets.pkl`均以相对符号链接指向同一个审计产出的`weibo_deduplicated.pkl`，两台服务器可通过各自的挂载前缀读取。准备、验证和训练记录同时保留原始及去重后的来源指纹。图片模式为disabled，BERT使用本机缓存，缺权重时停止。
 
 ### 3.3 半小时准备完成后，再准备一小时缓存
 
@@ -262,7 +264,7 @@ bash tools/launch_dataset.sh summarize weibo 1800
 
 每组回传：
 
-- 共同inspect报告；对应缓存的dataset_preparation、frozen_split_ids、图片模式记录和validate报告。
+- 共同的inspect报告，以及对应缓存的dataset_preparation、frozen_split_ids、图片模式记录和validate报告。去重pickle保留在服务器供两个缓存读取。
 - 原训练目录的run_config、report、history.jsonl、test_predictions；best/last权重可以留服务器。
 - 训练目录旁的environment.json、各阶段完整log和PID文件。
 - 汇总目录的comparison_metrics.json及Markdown表。

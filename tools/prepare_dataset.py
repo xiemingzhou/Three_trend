@@ -15,13 +15,15 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from data_processing.dataset_protocol import (audit_raw, cache_names, check_runtime_versions,
-    comparison_columns, dataset_config, digest,
-    frozen_splits, read_raw, require, task_config, train_arguments, validate_raw_structure,
-    verify_global, verify_graph)
+from data_processing.dataset_protocol import (WEIBO_DEDUPLICATION_POLICY, audit_raw, cache_names,
+    check_runtime_versions, comparison_columns, dataset_config, deduplicate_weibo_reposts, digest,
+    frozen_raw_identity, frozen_splits, read_raw, require, source_matches, task_config, train_arguments,
+    validate_raw_structure, verify_global, verify_graph)
 from data_processing.follower_bins import prepare_records as prepare_followers
 from data_processing.future_labels import FutureLabelIndex, file_source, prepare_records as prepare_targets
 from data_processing.image_preprocessing import read_image_preprocessing
+
+WEIBO_DEDUPLICATED_FILE = 'weibo_deduplicated.pkl'
 
 
 def read(path):
@@ -71,13 +73,30 @@ def follower_payload(raw, source, config, observation):
     return result
 
 
+def weibo_source_details(record):
+    return {key: record[key] for key in ('source', 'original_source', 'deduplication', 'time_origin')}
+
+
+def verify_weibo_original_source(record, config):
+    require(source_matches(frozen_raw_identity(config), record.get('original_source', {}))
+            and record.get('deduplication', {}).get('policy') == WEIBO_DEDUPLICATION_POLICY,
+            'Need the frozen original Weibo source and a keep-last deduplication report')
+
+
 def inspect(args, config, commit):
     require(args.raw is not None, 'inspect requires --raw')
     require(not args.output.exists(), 'Output exists; choose a new inspection directory')
     raw, source = read_raw(args.raw, config)
+    if args.dataset == 'weibo':
+        raw, deduplication = deduplicate_weibo_reposts(raw, config['settings'])
     result = audit_raw(raw, source, config)
     result.update(commit=commit, dataset_config_sha256=digest(config), optimizer_updates=0)
     args.output.mkdir(parents=True)
+    if args.dataset == 'weibo':
+        cleaned_path = args.output / WEIBO_DEDUPLICATED_FILE
+        dump(cleaned_path, raw)
+        result.update(source=file_source(cleaned_path), original_source=source,
+                      deduplication=deduplication, time_origin='stored Weibo relative seconds')
     write(args.output / 'report.json', result)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False), flush=True)
     print('INSPECT_COMPLETE:', args.output / 'report.json', flush=True)
@@ -93,8 +112,17 @@ def prepare(args, config, commit, task):
     require(audit.get('status') == 'PASS' and audit['dataset'] == args.dataset
             and audit['dataset_config_sha256'] == digest(config) and audit['commit'] == commit,
             'Inspection report is not PASS for this dataset/config/commit')
-    raw, source = read_raw(args.raw, config)
-    require(all(audit['source'][k] == source[k] for k in ('sha256', 'bytes')), 'Inspection/raw identity differs')
+    input_path = args.raw
+    source_details = {}
+    if args.dataset == 'weibo':
+        verify_weibo_original_source(audit, config)
+        require(source_matches(file_source(args.raw), audit['original_source']),
+                'Inspection/original Weibo identity differs')
+        input_path = args.audit_report.parent / WEIBO_DEDUPLICATED_FILE
+        source_details = weibo_source_details(audit)
+    raw, source = read_raw(input_path, config,
+                           expected_source=audit['source'] if args.dataset == 'weibo' else None)
+    require(source_matches(source, audit['source']), 'Inspection/input identity differs')
     validate_raw_structure(raw, config)
     splits = frozen_splits(raw[0])
     require(digest(splits) == audit['split_identity_sha256'], 'Inspection split identity differs')
@@ -107,7 +135,7 @@ def prepare(args, config, commit, task):
         gc.collect()
         data.mkdir(parents=True)
         # Relative links work on both /mnt/network_data (158) and /mnt/share (151).
-        (data / 'datasets.pkl').symlink_to(os.path.relpath(args.raw.resolve(), data.resolve()))
+        (data / 'datasets.pkl').symlink_to(os.path.relpath(input_path.resolve(), data.resolve()))
         dump(data / names['target'], targets)
         dump(data / names['follower'], followers)
         subprocess.run([sys.executable, '-B', '-u', str(ROOT / 'gen_emb.py'),
@@ -146,7 +174,7 @@ def prepare(args, config, commit, task):
                 photos.symlink_to(os.path.relpath(source_photos, data.resolve()), target_is_directory=True)
     write(data / 'frozen_split_ids.json', splits)
     record = {'status': 'COMPLETE', 'dataset': args.dataset, 'commit': commit,
-              'dataset_config_sha256': digest(config), 'source': source, 'task_config': task,
+              'dataset_config_sha256': digest(config), **source_details, 'source': source, 'task_config': task,
               'split_identity_sha256': digest(splits), 'image_mode': config['image_mode'],
               'cache_files': fingerprints(data, names), 'validation_required': True,
               'preprocessing_environment': runtime}
@@ -161,6 +189,10 @@ def prepared(args, config, task):
     require(record['status'] == 'COMPLETE' and record['dataset'] == args.dataset
             and record['dataset_config_sha256'] == digest(config) and record['task_config'] == task,
             'Preparation dataset/config/task differs')
+    if args.dataset == 'weibo':
+        verify_weibo_original_source(record, config)
+        require(source_matches(file_source(data / 'datasets.pkl'), record['source']),
+                'Prepared deduplicated Weibo source fingerprint changed')
     names = cache_names(args.observation, args.prediction)
     require(record['cache_files'] == fingerprints(data, names), 'Prepared cache fingerprints changed')
     require(digest(read(data / 'frozen_split_ids.json')) == record['split_identity_sha256'], 'Frozen IDs changed')
@@ -176,7 +208,8 @@ def validate(args, config, commit, task):
     record, names = prepared(args, config, task)
     require(record['commit'] == commit, 'Preparation and validation commits differ')
     data = args.output_data
-    raw, source = read_raw(data / 'datasets.pkl', config)
+    raw, source = read_raw(data / 'datasets.pkl', config,
+                           expected_source=record['source'] if args.dataset == 'weibo' else None)
     validate_raw_structure(raw, config)
     frozen = frozen_splits(raw[0])
     require(read(data / 'frozen_split_ids.json') == frozen
@@ -244,6 +277,8 @@ def validate(args, config, commit, task):
               'real_prior_forward': True, 'forward_batches': checked, 'optimizer_updates': 0,
               'parameters_and_buffers_unchanged': True, 'torch': str(torch.__version__),
               'gpu': torch.cuda.get_device_name(device), 'environment': runtime}
+    if args.dataset == 'weibo':
+        result.update(weibo_source_details(record))
     write(args.output / 'report.json', result)
     print('VALIDATE_COMPLETE:', args.output / 'report.json', flush=True)
 
@@ -284,13 +319,18 @@ def train(args, config, commit, task):
             and validation['cache_files'] == record['cache_files']
             and validation['split_identity_sha256'] == record['split_identity_sha256'],
             'Need successful validation of this exact dataset, task, cache and code')
+    source_details = {}
+    if args.dataset == 'weibo':
+        source_details = weibo_source_details(record)
+        require(source_details == weibo_source_details(validation),
+                'Preparation and validation Weibo sources differ')
     require(args.device == 'cuda:0', 'Map the chosen physical GPU to logical cuda:0')
     command = [sys.executable, '-B', '-u', str(ROOT / 'tools/train_trends.py'),
                *train_arguments(graph_name(args.output_data), args.output_data, args.output,
                                 args.observation, args.prediction, args.device)]
     args.output.parent.mkdir(parents=True, exist_ok=True)
     write(Path(str(args.output) + '.environment.json'),
-          {**confirmed_environment(), 'commit': commit, 'dataset': args.dataset, 'task_config': task,
+          {**confirmed_environment(), **source_details, 'commit': commit, 'dataset': args.dataset, 'task_config': task,
            'cache_files': record['cache_files'], 'training_command': command,
            'validation_report': str(args.validation_report)})
     subprocess.run(command, cwd=ROOT, check=True)
@@ -313,6 +353,10 @@ def summarize(args, config, commit, task):
             'Training did not use the confirmed Twitter 1h72h model/recipe')
     require(all(report['data_identity'][k] == v for k, v in record['cache_files'].items()),
             'Training used different cache files')
+    source_details = {}
+    if args.dataset == 'weibo':
+        source_details = weibo_source_details(record)
+        require(source_matches(report['source'], record['source']), 'Training used a different Weibo source')
     rows = read(run / 'test_predictions.json')
     frozen = read(args.output_data / 'frozen_split_ids.json')
     targets = load(args.output_data / cache_names(args.observation, args.prediction)['target'])['records']
@@ -326,7 +370,7 @@ def summarize(args, config, commit, task):
             'Best epoch differs from validation selection')
     columns = comparison_columns(report['best_validation_pop'], rows)
     args.output.mkdir(parents=True)
-    write(args.output / 'comparison_metrics.json', {'status': 'COMPLETE', 'dataset': args.dataset,
+    write(args.output / 'comparison_metrics.json', {'status': 'COMPLETE', 'dataset': args.dataset, **source_details,
         'task_config': task, 'commit': commit, 'original_run': str(run), 'best_epoch': report['best_epoch'],
         'completed_epochs': len(history), 'optimizer_updates': sum(r['optimizer_steps'] for r in history),
         'comparison_metrics': columns, 'test': metrics, 'test_used_for_selection': False})

@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from data_processing.dataset_protocol import (RUNTIME_VERSIONS, TRAIN_OPTIONS, audit_raw, cache_names, check_runtime_versions,
-    comparison_columns, dataset_config, digest, frozen_splits, graph_user_key, matches_dataset, read_raw,
+    comparison_columns, dataset_config, deduplicate_weibo_reposts, digest, frozen_splits, graph_user_key, matches_dataset, read_raw,
     task_config, train_arguments, validate_raw_structure, verify_global, verify_graph)
 from data_processing.follower_bins import (follower_value, aggregate_cascade,
                                            prepare_records as prepare_followers)
@@ -201,6 +201,59 @@ class DatasetProtocolTests(unittest.TestCase):
         report = audit_raw(raw_fixture(schema='twitter'), SOURCE, dataset_config('twitter'))
         self.assertEqual(set(report['settings']), {'o10800_p86400', 'o3600_p259200', 'o10800_p259200'})
 
+    def test_weibo_keeps_last_position_for_equal_and_different_timestamps(self):
+        settings = dataset_config('weibo')['settings']
+        for duplicate_times in ((4740, 4740, 4740), (4740, 3600, 1800)):
+            with self.subTest(duplicate_times=duplicate_times):
+                raw = raw_fixture(count=2, times=(10,) * 48 + duplicate_times + (6000,))
+                events = raw[0]['1000']
+                for position in (49, 50):
+                    events[position][2] = events[51][2]
+                raw[0]['1001'][1][2] = events[51][2]  # Same ID in a different cascade.
+                before = copy.deepcopy(raw)
+                cleaned, stats = deduplicate_weibo_reposts(raw, settings)
+                self.assertEqual(cleaned[0]['1000'], events[:49] + events[51:])
+                self.assertIs(cleaned[0]['1000'][49], events[51])
+                self.assertEqual(cleaned[0]['1001'], raw[0]['1001'])
+                self.assertEqual(frozen_splits(cleaned[0]), frozen_splits(raw[0]))
+                self.assertEqual(raw, before)
+                self.assertEqual(stats['affected_cascades'], 1)
+                self.assertEqual(stats['duplicate_id_groups'], 1)
+                self.assertEqual(stats['removed_reposts'], 2)
+                self.assertEqual(stats['removed_by_setting']['o1800_p86400'],
+                                 {'observed_reposts': 0, 'future_reposts': 2})
+                self.assertEqual(stats['removed_by_setting']['o3600_p86400'],
+                                 {'observed_reposts': int(duplicate_times[1] == 3600),
+                                  'future_reposts': 2 - int(duplicate_times[1] == 3600)})
+
+    def test_weibo_dedup_rejects_collision_with_root(self):
+        raw = raw_fixture(count=1)
+        raw[0]['1000'][2][2] = '1000'
+        with self.assertRaisesRegex(ValueError, '1000: repost at position 2 has root event ID'):
+            deduplicate_weibo_reposts(raw, dataset_config('weibo')['settings'])
+
+    def test_twitter_inspect_keeps_original_source_and_rejects_duplicate_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            raw = raw_fixture(schema='twitter')
+            raw_path = folder / 'original.pkl'
+            raw_path.write_bytes(pickle.dumps(raw, protocol=4))
+            source = file_source(raw_path)
+            config = {**dataset_config('twitter'), 'raw_sha256': source['sha256'],
+                      'raw_bytes': source['bytes'], 'cascades': len(raw[0])}
+            args = Namespace(dataset='twitter', raw=raw_path, output=folder / 'audit')
+            worker.inspect(args, config, 'fixed')
+            self.assertEqual(worker.read(args.output / 'report.json')['source'], source)
+            self.assertFalse((args.output / worker.WEIBO_DEDUPLICATED_FILE).exists())
+            raw[0]['1000'][2][2] = raw[0]['1000'][1][2]
+            raw_path.write_bytes(pickle.dumps(raw, protocol=4))
+            source = file_source(raw_path)
+            config.update(raw_sha256=source['sha256'], raw_bytes=source['bytes'])
+            args.output = folder / 'duplicate_audit'
+            with self.assertRaisesRegex(ValueError, 'duplicate event ID'):
+                worker.inspect(args, config, 'fixed')
+            self.assertFalse(args.output.exists())
+
     def test_invalid_records_are_rejected_without_sorting_or_dropping(self):
         config = dataset_config('weibo')
         mutations = [lambda e: e.__setitem__(2, copy.deepcopy(e[1])),
@@ -275,54 +328,91 @@ class DatasetProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             comparison_columns(0, [{'popularity': -1, 'target_popularity': 0}])
 
-    def test_preparation_round_trip_and_tampering_guard_with_fake_encoder(self):
+    def test_weibo_both_windows_prepare_from_shared_deduplicated_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             raw = raw_fixture()
+            events = raw[0]['1000']
+            for earlier, later in ((2, 5), (4, 7), (6, 8)):
+                events[earlier][2] = events[later][2]
             raw_path = root / 'original.pkl'
             raw_path.write_bytes(pickle.dumps(raw, protocol=4))
             source = file_source(raw_path)
             config = {**dataset_config('weibo'), 'raw_sha256': source['sha256'],
                       'raw_bytes': source['bytes'], 'cascades': 7}
-            audit = {**audit_raw(raw, source, config), 'commit': 'fixed', 'dataset_config_sha256': digest(config)}
-            audit_path = root / 'audit.json'
-            worker.write(audit_path, audit)
+            audit_dir = root / 'audit'
+            worker.inspect(Namespace(dataset='weibo', raw=raw_path, output=audit_dir), config, 'fixed')
+            audit_path = audit_dir / 'report.json'
+            audit = worker.read(audit_path)
+            cleaned_path = audit_dir / worker.WEIBO_DEDUPLICATED_FILE
+            self.assertEqual(audit['original_source'], source)
+            self.assertEqual(audit['source'], file_source(cleaned_path))
+            self.assertEqual(audit['deduplication']['removed_reposts'], 3)
             args = Namespace(dataset='weibo', raw=raw_path, audit_report=audit_path,
-                output_data=root / 'data/weibo_o1800_p86400', observation=1800, prediction=86400)
+                             prediction=86400)
             before = raw_path.read_bytes()
 
             def fake_encoder(*unused, **kwargs):
                 data = args.output_data
-                frozen = frozen_splits(raw[0])
-                names = cache_names(1800, 86400)
+                observation = args.observation
+                cleaned = worker.load(data / 'datasets.pkl')
+                self.assertEqual(cleaned[0]['1000'], [events[i] for i in (0, 1, 3, 5, 7, 8)])
+                frozen = frozen_splits(cleaned[0])
+                names = cache_names(observation, 86400)
                 index = FutureLabelIndex(worker.load(data / names['target']))
                 followers = worker.load(data / names['follower'])
                 mapping = {cid: [v['internal_id'], index[cid]['future_increment'], v['split']] for cid, v in frozen.items()}
                 worker.dump(data / names['global'], ([], {}, mapping, 1))
                 for split in ('train', 'valid', 'test'):
-                    worker.dump(data / names['graph_' + split], graph_fixture(raw, frozen, index, followers, split, 1800))
-                metadata = start_image_preprocessing(data, 'disabled', 1800, 86400, 100)
+                    worker.dump(data / names['graph_' + split],
+                                graph_fixture(cleaned, frozen, index, followers, split, observation))
+                metadata = start_image_preprocessing(data, 'disabled', observation, 86400, 100)
                 finish_image_preprocessing(data, metadata)
 
             # Windows CI may lack symlink privilege. Test the source/target content and relative link argument.
             def emulate_symlink(path, target, **kwargs):
                 self.assertFalse(Path(target).is_absolute())
+                self.assertEqual((path.parent / target).resolve(), cleaned_path.resolve())
                 shutil.copyfile(path.parent / target, path)
 
             with mock.patch.object(worker, 'ROOT', root), mock.patch.object(worker, 'confirmed_environment', return_value={'synthetic': True}), \
                     mock.patch.object(Path, 'symlink_to', autospec=True, side_effect=emulate_symlink), \
                     mock.patch.object(worker.subprocess, 'run', side_effect=fake_encoder) as encoder:
-                worker.prepare(args, config, 'fixed', task_config(config, 1800, 86400))
-                encoder.assert_called_once()
-                prepared, names = worker.prepared(args, config, task_config(config, 1800, 86400))
-                self.assertEqual(prepared['status'], 'COMPLETE')
+                for observation, observed_count, future_count in ((1800, 2, 2), (3600, 3, 1)):
+                    args.observation = observation
+                    args.output_data = root / f'data/weibo_o{observation}_p86400'
+                    task = task_config(config, observation, 86400)
+                    worker.prepare(args, config, 'fixed', task)
+                    prepared, names = worker.prepared(args, config, task)
+                    self.assertEqual(prepared['source'], audit['source'])
+                    self.assertEqual(prepared['original_source'], source)
+                    self.assertEqual(prepared['split_identity_sha256'], digest(frozen_splits(raw[0])))
+                    targets = worker.load(args.output_data / names['target'])
+                    followers = worker.load(args.output_data / names['follower'])
+                    self.assertEqual(targets['source'], audit['source'])
+                    self.assertEqual(followers['source']['sha256'], audit['source']['sha256'])
+                    self.assertEqual(targets['records']['1000']['observed_reposts'], observed_count)
+                    self.assertEqual(targets['records']['1000']['future_increment'], future_count)
+                    self.assertEqual(sum(followers['records']['1000']['event_counts']), observed_count + 1)
+                self.assertEqual(encoder.call_count, 2)
                 self.assertEqual(raw_path.read_bytes(), before)
                 with self.assertRaisesRegex(ValueError, 'exists'):
-                    worker.prepare(args, config, 'fixed', task_config(config, 1800, 86400))
+                    worker.prepare(args, config, 'fixed', task)
+                cached_source = args.output_data / 'datasets.pkl'
+                cleaned_bytes = cached_source.read_bytes()
+                cached_source.write_bytes(cleaned_bytes + b'tampered')
+                with self.assertRaisesRegex(ValueError, 'source fingerprint changed'):
+                    worker.prepared(args, config, task)
+                cached_source.write_bytes(cleaned_bytes)
                 target = args.output_data / names['target']
                 target.write_bytes(target.read_bytes() + b'tampered')
                 with self.assertRaisesRegex(ValueError, 'fingerprints'):
-                    worker.prepared(args, config, task_config(config, 1800, 86400))
+                    worker.prepared(args, config, task)
+                cleaned_path.write_bytes(cleaned_bytes + b'tampered')
+                args.output_data = root / 'data/tampered'
+                with self.assertRaisesRegex(ValueError, 'SHA256/size'):
+                    worker.prepare(args, config, 'fixed', task)
+                self.assertEqual(encoder.call_count, 2)
 
     def test_train_rejects_unverified_or_cross_task_cache_without_starting_child(self):
         task = task_config(dataset_config('weibo'), 1800, 86400)
@@ -356,7 +446,7 @@ class DatasetProtocolTests(unittest.TestCase):
             data, run = root / 'data', root / 'run'
             data.mkdir(); run.mkdir()
             files = {'global': {'sha256': 'b' * 64, 'bytes': 123}}
-            report = {'status': 'COMPLETE', 'test': {'cascades': len(rows)}, 'commit': 'fixed',
+            report = {'status': 'COMPLETE', 'test': {'cascades': len(rows)}, 'commit': 'fixed', 'source': SOURCE,
                 'task_config': task, 'data_identity': files, 'best_epoch': 0, 'best_validation_pop': .5,
                 'test_used_for_selection': False, 'model_config': model_config('variational', task),
                 'objective_weights': {'kl_beta': .4, 'mse_beta': .5},
@@ -371,7 +461,9 @@ class DatasetProtocolTests(unittest.TestCase):
             before = {f.name: f.read_bytes() for f in run.iterdir()}
             args = Namespace(dataset='weibo', output=root / 'summary', run_dir=run, output_data=data,
                              observation=1800, prediction=86400)
-            with mock.patch.object(worker, 'prepared', return_value=({'cache_files': files}, {})):
+            prepared = {'cache_files': files, 'source': SOURCE, 'original_source': SOURCE,
+                        'deduplication': {}, 'time_origin': 'stored Weibo relative seconds'}
+            with mock.patch.object(worker, 'prepared', return_value=(prepared, {})):
                 worker.summarize(args, dataset_config('weibo'), 'fixed', task)
             result = worker.read(args.output / 'comparison_metrics.json')
             self.assertEqual(result['status'], 'COMPLETE')

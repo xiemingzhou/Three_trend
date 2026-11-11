@@ -12,6 +12,7 @@ from .follower_bins import precise_id, prepare_records as prepare_followers
 from .future_labels import file_source, make_config, prepare_records as prepare_targets
 
 ROOT = Path(__file__).resolve().parents[1]
+WEIBO_DEDUPLICATION_POLICY = 'keep_last_position_v1'
 RUNTIME_VERSIONS = {'torch': '2.7.1+cu128', 'torch-geometric': '2.7.0',
                     'torchdiffeq': '0.2.3', 'numpy': '1.26.4'}
 TRAIN_OPTIONS = {
@@ -51,7 +52,7 @@ def matches_dataset(name, selected, path):
 
 
 def graph_user_key(uid, selected, path):
-    """Weibo IDs may be anonymized strings; only graph row indices are numeric."""
+    """Keep Weibo profile URLs as keys for graph-row lookup."""
     if matches_dataset('weibo', selected, path):
         key = precise_id(uid)
         require(bool(key), 'Empty Weibo user ID')
@@ -64,16 +65,76 @@ def task_config(config, observation, prediction):
     return make_config(observation, prediction, 7)
 
 
-def read_raw(path, config):
+def frozen_raw_identity(config):
+    return {'sha256': config['raw_sha256'], 'bytes': config['raw_bytes']}
+
+
+def source_matches(actual, expected):
+    return all(actual[key] == expected.get(key) for key in ('sha256', 'bytes'))
+
+
+def read_raw(path, config, *, expected_source=None):
     source = file_source(path)
-    require(source['sha256'] == config['raw_sha256'] and source['bytes'] == config['raw_bytes'],
-            'Raw dataset SHA256/size differs from the selected frozen version')
+    expected = frozen_raw_identity(config) if expected_source is None else expected_source
+    require(source_matches(source, expected), 'Raw dataset SHA256/size differs from the expected source')
     with Path(path).open('rb') as handle:
         raw = pickle.load(handle)
     require(isinstance(raw, (list, tuple)) and len(raw) == 3
             and all(isinstance(v, dict) for v in raw), 'Expected three raw dictionaries')
     require(len(raw[0]) == config['cascades'], 'Unexpected raw cascade count')
     return raw, source
+
+
+def deduplicate_weibo_reposts(raw, settings):
+    """Keep the last occurrence of each repost ID in each cascade, in input order."""
+    cascades, types, users = raw
+    result = {}
+    removed_by_setting = {f'o{observation}_p{prediction}': {'observed_reposts': 0, 'future_reposts': 0}
+                          for observation, prediction in settings}
+    affected_cascades = duplicate_id_groups = removed_reposts = 0
+    for cid, events in cascades.items():
+        require(isinstance(events, (list, tuple)) and bool(events)
+                and isinstance(events[0], (list, tuple)) and len(events[0]) == 6,
+                f'{cid}: invalid root event')
+        root_id = precise_id(events[0][0])
+        last_position, duplicate_ids = {}, set()
+        for position, event in enumerate(events[1:], 1):
+            require(isinstance(event, (list, tuple)) and len(event) == 8,
+                    f'{cid}: invalid repost at {position}')
+            eid = precise_id(event[2])
+            require(eid != root_id, f'{cid}: repost at position {position} has root event ID {root_id}')
+            if eid in last_position:
+                duplicate_ids.add(eid)
+            last_position[eid] = position
+        if not duplicate_ids:
+            result[cid] = events
+            continue
+        affected_cascades += 1
+        duplicate_id_groups += len(duplicate_ids)
+        kept = [events[0]]
+        for position, event in enumerate(events[1:], 1):
+            if position == last_position[precise_id(event[2])]:
+                kept.append(event)
+                continue
+            removed_reposts += 1
+            seconds = event[4]
+            require(isinstance(seconds, numbers.Real) and not isinstance(seconds, bool)
+                    and math.isfinite(seconds) and seconds >= 0,
+                    f'{cid}: invalid relative time on removed repost at position {position}')
+            for observation, prediction in settings:
+                counts = removed_by_setting[f'o{observation}_p{prediction}']
+                if seconds <= observation:
+                    counts['observed_reposts'] += 1
+                elif seconds <= prediction:
+                    counts['future_reposts'] += 1
+        result[cid] = kept
+    return (result, types, users), {
+        'policy': WEIBO_DEDUPLICATION_POLICY,
+        'affected_cascades': affected_cascades,
+        'duplicate_id_groups': duplicate_id_groups,
+        'removed_reposts': removed_reposts,
+        'removed_by_setting': removed_by_setting,
+    }
 
 
 def frozen_splits(cascades):
