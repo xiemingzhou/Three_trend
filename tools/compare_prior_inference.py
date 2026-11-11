@@ -63,7 +63,7 @@ def main():
     config = normalize_model_config(saved['model_config'])
     if config != model_config(saved['route'], task, future_ode_rtol=config['rtol'], future_ode_atol=config['atol'],
                               attribute_graph_direction=config['attribute_graph_direction'],
-                              observed_otreg_strength=config['observed_otreg_strength']):
+                              observed_otreg_strength=config['observed_otreg_strength'], fusion=config['fusion']):
         raise ValueError('Unsupported checkpoint model configuration')
     args.max_seq = saved['training_config']['max_seq']
     args.batch_size = args.batch_size or saved['training_config']['batch_size']
@@ -87,7 +87,7 @@ def main():
     seed_all(seed)
     model = build_model(saved['route'], task, device, future_ode_rtol=config['rtol'], future_ode_atol=config['atol'],
                         attribute_graph_direction=config['attribute_graph_direction'],
-                        observed_otreg_strength=config['observed_otreg_strength'])
+                        observed_otreg_strength=config['observed_otreg_strength'], fusion=config['fusion'])
     model.load_state_dict(saved['state_dict'], strict=True)
     ds = dataset(args, task, args.split)
     strategies = STRATEGIES if args.strategy == 'all' else (args.strategy,)

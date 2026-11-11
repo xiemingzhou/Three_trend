@@ -56,11 +56,11 @@ class PopularityTrainingTests(unittest.TestCase):
             def __init__(self):
                 super().__init__()
                 self.fusion = torch.nn.Module()
-                self.fusion.graph = torch.nn.Linear(4, 4)
+                self.fusion.observed = torch.nn.Linear(4, 4)
 
             def forward(self, features, cascade_label_data, **unused):
                 assert cascade_label_data is None
-                return {'condition': self.fusion.graph(features)}
+                return {'condition': self.fusion.observed(features)}
 
         torch.manual_seed(234)
         task = make_config()
@@ -173,6 +173,61 @@ class PopularityTrainingTests(unittest.TestCase):
         changed['model_inputs']['cascade_label_data'] = batch['targets']['future_increment']
         with self.assertRaises(ValueError):
             prepare_inputs(changed, 'variational', torch.device('cpu'))
+
+    def test_two_way_variational_fusion_ignores_graph_summary_and_trains_both_gnns(self):
+        import torch
+        from torch_geometric.data import Data
+        from training.config import ObjectiveWeights
+        from training.engine import build_model, evaluate, prepare_inputs, train_forward
+
+        _, batch = self.fixture()
+        batch['model_inputs'] = {
+            'cascade_local_data': torch.randn(2, 3, 40),
+            'cascade_global_data': torch.randn(2, 3, 40),
+            'mask': torch.tensor([[1, 1, 1], [1, 0, 0]], dtype=torch.bool),
+            'cascade_time_data': torch.tensor([[0., 30/10800, 40/10800], [0., 0., 0.]]),
+            'cascade_user_data': torch.tensor([1., 10., 2., 1.]).expand(2, 3, 4),
+            'cascade_text_data': torch.randn(2, 3, 768),
+            'cascade_image_data': torch.zeros(2, 3, 1, 512),
+            'mask_image_data': torch.zeros(2, 3, 1),
+            'cascade_pyG_data': [Data(edge_index=torch.tensor([[0, 0], [1, 2]])),
+                                 Data(edge_index=torch.empty(2, 0, dtype=torch.long))],
+        }
+        device = torch.device('cpu')
+        model = build_model('variational', batch['target_config'], device, fusion='observed-follower')
+        backbone = model.encoder.backbone
+        model.eval()
+        inputs = prepare_inputs(batch, 'variational', device)
+        observed_inputs = {k: v for k, v in inputs.items() if k not in ('observed_curve', 'observed_valid')}
+        with torch.no_grad():
+            encoded = model.encode_context(observed_inputs)
+            original = backbone.encode_observed
+
+            def changed_summary(*args, **kwargs):
+                output = original(*args, **kwargs)
+                return {**output, 'graph_z': output['graph_z'] + 100.}
+
+            with patch.object(backbone, 'encode_observed', side_effect=changed_summary):
+                altered = model.encode_context(observed_inputs)
+        self.assertEqual(encoded['condition'].shape, (2, 64))
+        self.assertEqual(encoded['gate_weights'].shape, (2, 2))
+        self.assertFalse(hasattr(model.encoder.fusion, 'graph'))
+        torch.testing.assert_close(encoded['gate_weights'].sum(-1), torch.ones(2))
+        for key in ('condition', 'gate_weights'):
+            torch.testing.assert_close(encoded[key], altered[key], rtol=0, atol=0)
+
+        model.train()
+        noise = torch.zeros(2, model.head.latent_hidden)
+        generated, losses = train_forward(model, 'variational', batch, device, ObjectiveWeights(), noise, noise)
+        self.assertEqual(generated['prediction_source'], 'posterior')
+        losses['objective'].backward()
+        for gnn in (backbone.tweet_gnn, backbone.cascade_gnn):
+            gradients = [p.grad for p in gnn.parameters() if p.grad is not None]
+            self.assertTrue(gradients and all(torch.isfinite(g).all() for g in gradients))
+            self.assertGreater(sum(g.abs().sum().item() for g in gradients), 0.)
+        with patch.object(model.head.post_distribution, 'forward', side_effect=AssertionError('posterior used')):
+            metrics, _ = evaluate(model, 'variational', [batch], device, seed=7)
+        self.assertFalse(metrics['posterior_used'])
 
     def test_single_noise_is_stable_by_id_and_batch_partition(self):
         import torch

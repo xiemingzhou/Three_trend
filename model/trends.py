@@ -6,6 +6,15 @@ from torch import nn
 from torch.nn import functional as F
 
 
+def _project_observed(projection, h_obs, interval_integrals, expected_shape):
+    if interval_integrals.shape != expected_shape:
+        raise ValueError('Observed integrals must be [B,J]')
+    if not torch.isfinite(interval_integrals).all() or (interval_integrals < -1e-6).any():
+        raise ValueError('Observed integrals must be finite and nonnegative')
+    return F.gelu(projection(torch.cat(
+        (h_obs, torch.log1p(interval_integrals.clamp_min(0))), dim=-1)))
+
+
 class GraphObservedFusion(nn.Module):
     """Two-branch adaptation of multitrend_reference.MultiTrendHead.
 
@@ -19,13 +28,9 @@ class GraphObservedFusion(nn.Module):
         self.gate = nn.Linear(2 * hidden, 2)
 
     def project_branches(self, graph_z, h_obs, interval_integrals):
-        if interval_integrals.shape != (graph_z.size(0), self.intervals):
-            raise ValueError('Observed integrals must be [B,J]')
-        if not torch.isfinite(interval_integrals).all() or (interval_integrals < -1e-6).any():
-            raise ValueError('Observed integrals must be finite and nonnegative')
+        o = _project_observed(self.observed, h_obs, interval_integrals,
+                              (graph_z.size(0), self.intervals))
         g = F.gelu(self.graph(graph_z))
-        o = F.gelu(self.observed(torch.cat(
-            (h_obs, torch.log1p(interval_integrals.clamp_min(0))), dim=-1)))
         return g, o
 
     def forward(self, graph_z, h_obs, interval_integrals):
@@ -37,6 +42,8 @@ class GraphObservedFusion(nn.Module):
 
 class ThreeTrendFusion(GraphObservedFusion):
     """Reference three-way gating; event-bin TCN replaces old snapshot TCN."""
+    kind = 'three-way'
+
     def __init__(self, graph_dim, obs_dim, intervals=1, hidden=64):
         super().__init__(graph_dim, obs_dim, intervals, hidden)
         from .follower import FollowerTCN
@@ -48,6 +55,34 @@ class ThreeTrendFusion(GraphObservedFusion):
         f = self.follower(fans_x, fans_valid, fans_observed)
         weights = self.gate(torch.cat((g, o, f), -1)).softmax(-1)
         condition = (torch.stack((g, o, f), dim=1) * weights[..., None]).sum(1)
+        return {'condition': condition, 'gate_weights': weights, 'z_f': f}
+
+
+class ObservedFollowerFusion(nn.Module):
+    """Fuse ConCat and follower features using the no-graph-gate ablation."""
+    kind = 'observed-follower'
+
+    def __init__(self, reference):
+        super().__init__()
+        self.intervals = reference.intervals
+        self.observed = reference.observed
+        self.follower = reference.follower
+        hidden = self.observed.out_features
+        # Keep the same initial parameters for both retained branches and the
+        # same RNG stream for the rest of the model as in the three-way run.
+        with torch.random.fork_rng(devices=[]):
+            self.gate = nn.Linear(2 * hidden, 2)
+        with torch.no_grad():
+            self.gate.weight.copy_(reference.gate.weight[1:, hidden:])
+            self.gate.bias.copy_(reference.gate.bias[1:])
+
+    def forward(self, graph_z, h_obs, interval_integrals, fans_x, fans_valid, fans_observed):
+        # graph_z is accepted by the shared encoder interface.
+        o = _project_observed(self.observed, h_obs, interval_integrals,
+                              (h_obs.size(0), self.intervals))
+        f = self.follower(fans_x, fans_valid, fans_observed)
+        weights = self.gate(torch.cat((o, f), -1)).softmax(-1)
+        condition = (torch.stack((o, f), dim=1) * weights[..., None]).sum(1)
         return {'condition': condition, 'gate_weights': weights, 'z_f': f}
 
 
@@ -83,7 +118,7 @@ class ThreeTrendEncoder(GraphObservedEncoder):
 
 def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
                         fusion_hidden=64, include_follower=False, attribute_graph_direction='bidirectional',
-                        observed_otreg_strength=0.1):
+                        observed_otreg_strength=0.1, fusion='three-way'):
     """Build the upper path with ConCat and explicit attribute edge direction."""
     from .spatiotemporal import MMCas
     from .gnn.gcn import SuperGAT
@@ -91,6 +126,10 @@ def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
     if (isinstance(observed_otreg_strength, bool) or not isinstance(observed_otreg_strength, numbers.Real)
             or not math.isfinite(observed_otreg_strength) or observed_otreg_strength < 0):
         raise ValueError('Observed ODE regularization must be finite and nonnegative')
+    if fusion not in (ThreeTrendFusion.kind, ObservedFollowerFusion.kind):
+        raise ValueError('Unknown fusion type')
+    if fusion == ObservedFollowerFusion.kind and not include_follower:
+        raise ValueError('Observed-follower fusion requires the follower branch')
     temporal = NeuralPointProcess(cond_dim=2 * x_dim + 2 * y_dim,
                             hidden_dims=[temporal_hidden], cond=True, style='gru',
                             otreg_strength=observed_otreg_strength)
@@ -98,4 +137,7 @@ def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
                      SuperGAT(x_dim, x_dim, graph_heads), x_dim, y_dim,
                      attribute_graph_direction=attribute_graph_direction)
     encoder_cls = ThreeTrendEncoder if include_follower else GraphObservedEncoder
-    return encoder_cls(backbone, hidden=fusion_hidden)
+    encoder = encoder_cls(backbone, hidden=fusion_hidden)
+    if fusion == ObservedFollowerFusion.kind:
+        encoder.fusion = ObservedFollowerFusion(encoder.fusion)
+    return encoder

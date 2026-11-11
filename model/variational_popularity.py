@@ -175,7 +175,7 @@ class VariationalPopularityModel(nn.Module):
         self.encoder = encoder
         self.head = VariationalPopularityHead(
             future_bins, future_edges, observation_fraction,
-            encoder.fusion.graph.out_features, latent_hidden, heads, rtol, atol)
+            encoder.fusion.observed.out_features, latent_hidden, heads, rtol, atol)
 
     def encode_context(self, observed_inputs):
         forbidden = {'cascade_label_data', 'target_bins', 'targets', 'future_bin_counts',

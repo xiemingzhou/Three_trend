@@ -345,8 +345,8 @@ def summarize(args, config, commit, task):
     require(report.get('status') == 'COMPLETE' and report.get('test') is not None
             and report['commit'] == commit and report['task_config'] == task
             and report.get('test_used_for_selection') is False, 'Training/final test is incomplete or differs')
-    from training.config import model_config
-    require(report['model_config'] == model_config('variational', task)
+    from training.config import model_config, normalize_model_config
+    require(normalize_model_config(report['model_config']) == model_config('variational', task)
             and report['objective_weights'] == {'kl_beta': 0.4, 'mse_beta': 0.5}
             and report['training_config'] == {'batch_size': 64, 'lr': .001, 'weight_decay': 1e-6,
                 'clip_norm': 5., 'patience': 10, 'seed': 7, 'max_seq': 100},

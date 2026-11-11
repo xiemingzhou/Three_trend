@@ -9,11 +9,15 @@ DEFAULT_FUTURE_ODE_RTOL = 1e-5
 DEFAULT_FUTURE_ODE_ATOL = 1e-7
 DEFAULT_ATTRIBUTE_GRAPH_DIRECTION = 'bidirectional'
 DEFAULT_OBSERVED_OTREG_STRENGTH = 0.1
+DEFAULT_FUSION = 'three-way'
+FUSION_CHOICES = (DEFAULT_FUSION, 'observed-follower')
 
 
 def normalize_model_config(config):
-    """Legacy omissions mean outward edges, VNOIP precision and observed energy 0.1."""
+    """Fill settings omitted by older checkpoints with their original values."""
     result = dict(config)
+    if result.setdefault('fusion', DEFAULT_FUSION) not in FUSION_CHOICES:
+        raise ValueError('Unknown fusion type')
     direction = result.setdefault('attribute_graph_direction', 'outward')
     if direction not in ('outward', 'bidirectional'):
         raise ValueError('Attribute graph direction must be outward or bidirectional')
@@ -47,10 +51,11 @@ class ObjectiveWeights:
 def model_config(route, task, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
                  future_ode_atol=DEFAULT_FUTURE_ODE_ATOL,
                  attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
-                 observed_otreg_strength=DEFAULT_OBSERVED_OTREG_STRENGTH):
+                 observed_otreg_strength=DEFAULT_OBSERVED_OTREG_STRENGTH,
+                 fusion=DEFAULT_FUSION):
     if route != 'variational':
         raise ValueError('Only the variational popularity route is supported')
-    return normalize_model_config({'future_bins': task['future_bins'], 'include_follower': True,
+    return normalize_model_config({'future_bins': task['future_bins'], 'include_follower': True, 'fusion': fusion,
             'attribute_graph_direction': attribute_graph_direction,
             'observed_otreg_strength': observed_otreg_strength,
             'future_edges': list(task['tau_edges']), 'observation_seconds': task['observation_seconds'],

@@ -44,6 +44,16 @@ class TrainingConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             model_config('unknown', task)
 
+    def test_fusion_is_part_of_model_identity_with_a_three_way_legacy_default(self):
+        task = make_config()
+        current = model_config('variational', task)
+        legacy = {key: value for key, value in current.items() if key != 'fusion'}
+        self.assertEqual(normalize_model_config(legacy), current)
+        self.assertEqual(current['fusion'], 'three-way')
+        self.assertNotEqual(model_config('variational', task, fusion='observed-follower'), current)
+        with self.assertRaisesRegex(ValueError, 'Unknown fusion type'):
+            normalize_model_config({**current, 'fusion': None})
+
     def test_legacy_precision_is_explicit_and_different_from_new_default(self):
         current = model_config('variational', make_config())
         legacy = {key: value for key, value in current.items()

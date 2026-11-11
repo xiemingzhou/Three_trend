@@ -236,10 +236,10 @@ class PopularityHeadTests(unittest.TestCase):
             def __init__(self):
                 super().__init__()
                 self.fusion = torch.nn.Module()
-                self.fusion.graph = torch.nn.Linear(4, 4)
+                self.fusion.observed = torch.nn.Linear(4, 4)
             def forward(self, features, cascade_label_data, cascade_id_data=None):
                 assert cascade_label_data is None
-                return {'condition': self.fusion.graph(features)}
+                return {'condition': self.fusion.observed(features)}
         model = VariationalPopularityModel(Encoder(), 7, [i/7 for i in range(1, 8)], 1/8,
                                            latent_hidden=4, atol=1e-8, rtol=1e-8).double().eval()
         with torch.no_grad():

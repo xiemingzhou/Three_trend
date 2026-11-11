@@ -17,7 +17,7 @@ from model.cumulative_ode import CumulativeODEError
 from training.ode_diagnostics import save_ode_failure
 from training.config import (ObjectiveWeights, model_config, normalize_model_config,
                              DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
-                             DEFAULT_OBSERVED_OTREG_STRENGTH)
+                             DEFAULT_OBSERVED_OTREG_STRENGTH, DEFAULT_FUSION, FUSION_CHOICES)
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
                               train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
 
@@ -31,6 +31,8 @@ def save_checkpoint(path, payload):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--route', choices=('variational',), default='variational')
+    parser.add_argument('--fusion', choices=FUSION_CHOICES, default=DEFAULT_FUSION,
+                        help='Observed condition fusion (default: %(default)s); use the same value on resume')
     parser.add_argument('--target-cache', type=Path, required=True)
     parser.add_argument('--graph-data', default='mmcas_Twitter')
     parser.add_argument('--follower-cache', type=Path, required=True)
@@ -72,7 +74,7 @@ def main():
     resolved_model_config = model_config(args.route, task, future_ode_rtol=args.future_ode_rtol,
                                          future_ode_atol=args.future_ode_atol,
                                          attribute_graph_direction=args.attribute_graph_direction,
-                                         observed_otreg_strength=args.observed_otreg_strength)
+                                         observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion)
     image_record = read_image_preprocessing(Path('data') / args.graph_data, index.source, task, args.max_seq)
     args.image_mode = image_record['image_mode'] if image_record else 'unrecorded'
     train_ds, valid_ds = dataset(args, task, 'train'), dataset(args, task, 'valid')
@@ -92,7 +94,7 @@ def main():
     model = build_model(args.route, task, device, future_ode_rtol=args.future_ode_rtol,
                         future_ode_atol=args.future_ode_atol,
                         attribute_graph_direction=args.attribute_graph_direction,
-                        observed_otreg_strength=args.observed_otreg_strength)
+                        observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     generator = torch.Generator().manual_seed(args.seed)
     first_epoch, best_epoch, best_pop, stale, history = 0, -1, float('inf'), 0, []
@@ -102,7 +104,7 @@ def main():
         if saved_model_config != resolved_model_config:
             raise ValueError(
                 f'Resume model config differs: saved={saved_model_config}; requested={resolved_model_config}. '
-                'Changed graph direction/precision/observed regularization requires a new run/output; '
+                'Changed fusion/graph direction/precision/observed regularization requires a new run/output; '
                 'use the original settings to reproduce the old run exactly.')
         if (saved.get('checkpoint_kind') != 'epoch_training' or saved['route'] != args.route
                 or saved['device'] != str(next(model.parameters()).device)
