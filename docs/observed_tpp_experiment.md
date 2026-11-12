@@ -17,12 +17,21 @@ objective = original_objective + tpp_beta * tpp_nll
 
 ## 两组训练命令
 
-下例以已准备好的 Weibo 1h→24h 缓存为例。换任务时将 `GRAPH_DATA`、`TO` 和 `TP` 改为该任务实际设置。两组使用同一份缓存、时间窗口、设备、种子和训练参数，各自按验证集单次先验 `log2` MSLE 选择 best。
+两组复用 Twitter A 有图的 `twitter_A_images_o3600_p259200` 缓存。观测截止为 3600 秒，预测截止为 259200 秒，目标是 `(1h,72h]` 内的新增转发数。沿用原来的 7 个未来箱、6 个粉丝观测箱和 17248/3696/3695 的训练、验证、测试划分。原运行是 `adebb93` 的 `twitter_A_o3600_p259200_train_seed7_20261108_015214_316388`。下面的公共参数按该次运行配置和原启动器核对，两组仅改变 `tpp_beta`，使用独立输出目录。 [原运行配置](../../three-trend-log/twitter_A_o3600_p259200_train_seed7_20261108_015214_316388/run_config.json) · [原时间设置说明](twitter_time_settings_20261106.md)
+
+原运行日志记录的工作目录为 `/mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_2`，对应服务器记录中的 `gpu-158`。在 158 上用原 `xmz_concat` 环境和该目录里的缓存。先将运行目录切到已同步的 `observed-tpp-loss` 代码，两组使用同一张 GPU，程序内保持原配置 `cuda:0`。原运行日志未记录物理卡号。 [原训练日志](../../three-trend-log/twitter_A_o3600_p259200_train_seed7_20261108_015214_316388/twitter_A_o3600_p259200_train_seed7_20261108_015214_316388.log) · [服务器环境记录](../../three-trend-log/服务器环境与结果差异_20261110.md#1-环境与路径)
 
 ```bash
-GRAPH_DATA=weibo_o3600_p86400
+ssh -o BatchMode=yes gpu-158
+```
+
+```bash
+cd /mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_2
+git branch --show-current  # 应显示 observed-tpp-loss
+PYTHON_BIN=/mnt/network_data/personal_space/xiemingzhou/envs/xmz_concat/bin/python
+GRAPH_DATA=twitter_A_images_o3600_p259200
 TO=3600
-TP=86400
+TP=259200
 DATA_DIR="data/$GRAPH_DATA"
 
 common=(--route variational --graph-data "$GRAPH_DATA"
@@ -32,12 +41,24 @@ common=(--route variational --graph-data "$GRAPH_DATA"
         --max-seq 100 --epochs 50 --patience 10 --batch-size 64 --seed 7 --device cuda:0
         --lr 0.001 --weight-decay 1e-6 --clip-norm 5 --kl-beta 0.4 --mse-beta 0.5
         --attribute-graph-direction bidirectional --observed-otreg-strength 0.1
-        --future-ode-rtol 1e-5 --future-ode-atol 1e-7 --skip-test)
+        --future-ode-rtol 1e-5 --future-ode-atol 1e-7 --log-every 25)
 
-python -B -u tools/train_trends.py "${common[@]}" \
-  --tpp-beta 0 --output "outputs/${GRAPH_DATA}_tpp_beta0"
-python -B -u tools/train_trends.py "${common[@]}" \
-  --tpp-beta 0.1 --output "outputs/${GRAPH_DATA}_tpp_beta0p1"
+mkdir -p outputs
+BASE_RUN="outputs/twitter_A_o3600_p259200_tpp_beta0_seed7_$(date +%Y%m%d_%H%M%S)"
+nohup "$PYTHON_BIN" -B -u tools/train_trends.py "${common[@]}" \
+  --tpp-beta 0 --output "$BASE_RUN" > "${BASE_RUN}.log" 2>&1 < /dev/null &
+printf '%s\n' "$!" > "${BASE_RUN}.pid"
+tail -n 50 -f "${BASE_RUN}.log"
 ```
 
-两组的 `report.json` 记录最优验证轮次和 `best_validation_pop`。对照时一起保留 `run_config.json`、`history.jsonl` 以及各自的 `best.pth`。
+基线结束后，在同一终端使用同一套公共参数启动 TPP 组。`tail -f` 中按 Ctrl+C 可返回终端，训练进程继续后台运行。
+
+```bash
+TPP_RUN="outputs/twitter_A_o3600_p259200_tpp_beta0p1_seed7_$(date +%Y%m%d_%H%M%S)"
+nohup "$PYTHON_BIN" -B -u tools/train_trends.py "${common[@]}" \
+  --tpp-beta 0.1 --output "$TPP_RUN" > "${TPP_RUN}.log" 2>&1 < /dev/null &
+printf '%s\n' "$!" > "${TPP_RUN}.pid"
+tail -n 50 -f "${TPP_RUN}.log"
+```
+
+两组各自按验证集单次先验 `log2` MSLE 选 best，再执行一次最终测试。用 `run_config.json` 的 `data_identity` 核对两组与原运行使用同一份缓存。原运行验证和测试 `log2` MSLE 分别为 `0.883749` 和 `0.901045`，对照时一并查看新两组的 `report.json`、`history.jsonl` 和 `test_predictions.json`。 [原运行报告](../../three-trend-log/twitter_A_o3600_p259200_train_seed7_20261108_015214_316388/report.json)
