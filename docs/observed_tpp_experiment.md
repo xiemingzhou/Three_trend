@@ -19,14 +19,28 @@ objective = original_objective + tpp_beta * tpp_nll
 
 两组复用 Twitter A 有图的 `twitter_A_images_o3600_p259200` 缓存。观测截止为 3600 秒，预测截止为 259200 秒，目标是 `(1h,72h]` 内的新增转发数。沿用原来的 7 个未来箱、6 个粉丝观测箱和 17248/3696/3695 的训练、验证、测试划分。原运行是 `adebb93` 的 `twitter_A_o3600_p259200_train_seed7_20261108_015214_316388`。下面的公共参数按该次运行配置和原启动器核对，两组仅改变 `tpp_beta`，使用独立输出目录。 [原运行配置](../../three-trend-log/twitter_A_o3600_p259200_train_seed7_20261108_015214_316388/run_config.json) · [原时间设置说明](twitter_time_settings_20261106.md)
 
-原运行日志记录的工作目录为 `/mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_2`，对应服务器记录中的 `gpu-158`。在 158 上用原 `xmz_concat` 环境和该目录里的缓存。先将运行目录切到已同步的 `observed-tpp-loss` 代码，两组使用同一张 GPU，程序内保持原配置 `cuda:0`。原运行日志未记录物理卡号。 [原训练日志](../../three-trend-log/twitter_A_o3600_p259200_train_seed7_20261108_015214_316388/twitter_A_o3600_p259200_train_seed7_20261108_015214_316388.log) · [服务器环境记录](../../three-trend-log/服务器环境与结果差异_20261110.md#1-环境与路径)
+两组在 `gpu-158` 的独立目录 `/mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_observed_tpp` 运行。训练、日志和检查点都写入该目录。通过符号链接读取原 `Three_trend_2` 下的 1h→72h 缓存，沿用 `xmz_concat` 环境和程序内的 `cuda:0`，两组选择同一张可用 GPU。原运行日志未记录物理卡号。 [原训练日志](../../three-trend-log/twitter_A_o3600_p259200_train_seed7_20261108_015214_316388/twitter_A_o3600_p259200_train_seed7_20261108_015214_316388.log) · [服务器环境记录](../../three-trend-log/服务器环境与结果差异_20261110.md#1-环境与路径)
 
 ```bash
 ssh -o BatchMode=yes gpu-158
 ```
 
+分支同步到 `origin` 后，在 158 上首次准备独立目录。
+
 ```bash
-cd /mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_2
+PROJECTS=/mnt/network_data/personal_space/xiemingzhou/projects
+ORIGINAL_CODE="$PROJECTS/Three_trend_2"
+TPP_CODE="$PROJECTS/Three_trend_observed_tpp"
+GRAPH_DATA=twitter_A_images_o3600_p259200
+REPO_URL="$(git -C "$ORIGINAL_CODE" remote get-url origin)"
+
+git clone --branch observed-tpp-loss --single-branch "$REPO_URL" "$TPP_CODE" &&
+  mkdir -p "$TPP_CODE/data" &&
+  ln -sT "$ORIGINAL_CODE/data/$GRAPH_DATA" "$TPP_CODE/data/$GRAPH_DATA"
+```
+
+```bash
+cd /mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_observed_tpp
 git branch --show-current  # 应显示 observed-tpp-loss
 PYTHON_BIN=/mnt/network_data/personal_space/xiemingzhou/envs/xmz_concat/bin/python
 GRAPH_DATA=twitter_A_images_o3600_p259200
