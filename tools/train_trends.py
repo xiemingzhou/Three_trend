@@ -15,7 +15,7 @@ from data_processing.future_labels import FutureLabelIndex, file_source
 from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
 from model.cumulative_ode import CumulativeODEError
 from training.ode_diagnostics import save_ode_failure
-from training.config import (ObjectiveWeights, model_config, normalize_model_config,
+from training.config import (ObjectiveWeights, model_config, normalize_model_config, normalize_objective_weights,
                              DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                              DEFAULT_OBSERVED_OTREG_STRENGTH)
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
@@ -64,6 +64,7 @@ def main():
             or not math.isfinite(args.observed_otreg_strength) or args.observed_otreg_strength < 0):
         parser.error('Require positive counts/lr/clip, nonnegative finite decay/seed/observed regularization')
     weights = ObjectiveWeights(**{name: getattr(args, name) for name in ObjectiveWeights().to_dict()})
+    tpp_enabled = weights.tpp_beta > 0
     seed_all(args.seed)
     device = torch.device(args.device)
     with args.target_cache.open('rb') as handle:
@@ -107,8 +108,9 @@ def main():
         if (saved.get('checkpoint_kind') != 'epoch_training' or saved['route'] != args.route
                 or saved['device'] != str(next(model.parameters()).device)
                 or saved['task_config'] != task or saved['data_identity'] != identity
-                or saved['objective_weights'] != weights.to_dict() or saved['training_config'] != training_config):
-            raise ValueError('Resume route/task/data/model/optimizer settings differ from checkpoint')
+                or normalize_objective_weights(saved['objective_weights']) != weights.to_dict()
+                or saved['training_config'] != training_config):
+            raise ValueError('Resume route/task/data/model/objective/optimizer settings differ from checkpoint')
         output = args.resume.resolve().parent
         if args.output is not None and args.output.resolve() != output:
             raise ValueError('Resume must use its original output directory')
@@ -138,7 +140,7 @@ def main():
                 'data_identity': identity, 'training_config': training_config,
                 'objective_weights': weights.to_dict(), 'commit': commit,
                 'resume': str(args.resume) if args.resume else None, 'device': str(device),
-                'torch': torch.__version__, 'tpp_enabled': False,
+                'torch': torch.__version__, 'tpp_enabled': tpp_enabled,
                 'image_mode': args.image_mode, 'image_preprocessing': image_record,
                 'log_every': args.log_every,
                 'popularity_target': 'reposts in (To,Tp]', 'training_prediction_source': 'posterior',
@@ -151,6 +153,7 @@ def main():
         started = time.perf_counter()
         model.train()
         running, seen, steps = {}, 0, 0
+        tpp_nll_sum, tpp_event_count = 0., 0
         for step, batch in enumerate(train_batches, 1):
             try:
                 terms, grad_norm = train_step(model, args.route, batch, optimizer, device, weights, args.clip_norm)
@@ -164,6 +167,10 @@ def main():
                     print(f'Could not persist ODE diagnostic: {save_error}', flush=True)
                 raise
             b = len(batch['raw_cascade_ids'])
+            if tpp_enabled:
+                events = int(terms.pop('tpp_event_count'))
+                tpp_nll_sum += terms.pop('tpp_nll') * events
+                tpp_event_count += events
             for name, value in terms.items():
                 running[name] = running.get(name, 0.) + value * b
             seen, steps = seen + b, steps + 1
@@ -177,8 +184,10 @@ def main():
             best_pop, best_epoch, stale = validation['pop'], epoch, 0
         else:
             stale += 1
-        row = {'epoch': epoch, 'optimizer_steps': steps,
-               'train': {name: value / seen for name, value in running.items()},
+        train_metrics = {name: value / seen for name, value in running.items()}
+        if tpp_enabled:
+            train_metrics.update(tpp_nll=tpp_nll_sum / tpp_event_count, tpp_event_count=tpp_event_count)
+        row = {'epoch': epoch, 'optimizer_steps': steps, 'train': train_metrics,
                'validation': validation, 'best_epoch': best_epoch, 'best_validation_pop': best_pop,
                'last_preclip_gradient_norm': grad_norm, 'seconds': time.perf_counter() - started}
         history.append(row)
@@ -199,6 +208,7 @@ def main():
     best = load_training_checkpoint(output / 'best.pth', device)
     if (best['route'] != args.route or best['data_identity'] != identity or best['task_config'] != task
             or normalize_model_config(best['model_config']) != resolved_model_config
+            or normalize_objective_weights(best['objective_weights']) != weights.to_dict()
             or best['best_epoch'] != best_epoch or best['best_pop'] != best_pop):
         raise ValueError('Best checkpoint metadata differs from the validation selection')
     model.load_state_dict(best['state_dict'], strict=True)

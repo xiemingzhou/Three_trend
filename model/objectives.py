@@ -1,4 +1,4 @@
-"""Posterior scalar MSLE plus the source VNOIP reconstruction/KL combination."""
+"""Posterior scalar MSLE, VNOIP reconstruction/KL and optional ConCat NLL."""
 import torch
 from torch.nn import functional as F
 from training.config import ObjectiveWeights
@@ -57,6 +57,24 @@ def task_objective(route, generated, targets, weights=None):
         terms[name] = value
     loss = (terms['pop'] + weights.mse_beta * (terms['posterior_reconstruction'] + terms['prior_reconstruction'])
             + weights.kl_beta * (terms['gaussian_kl'] + terms['terminal_alignment']))
+    if weights.tpp_beta > 0:
+        loglik = generated.get('unvalidated_loglik')
+        mask = generated.get('node_mask')
+        prediction = generated['popularity']
+        if (not torch.is_tensor(loglik) or loglik.shape != prediction.shape
+                or loglik.dtype != prediction.dtype or loglik.device != prediction.device
+                or not torch.isfinite(loglik).all()):
+            raise ValueError('TPP requires one finite ConCat log-likelihood per cascade')
+        if (not torch.is_tensor(mask) or mask.ndim != 2 or mask.size(0) != len(prediction)
+                or mask.dtype != torch.bool or mask.device != loglik.device):
+            raise ValueError('TPP requires the ConCat boolean event mask [B,N]')
+        event_count = mask.sum()
+        if event_count == 0:
+            raise ValueError('TPP requires at least one valid event per batch')
+        # Match ConCat's batch reduction over retained events, including roots.
+        tpp_nll = -loglik.sum() / event_count
+        terms.update(tpp_nll=tpp_nll, tpp_event_count=event_count)
+        loss = loss + weights.tpp_beta * tpp_nll
     if not torch.isfinite(loss):
         raise FloatingPointError('Nonfinite task objective')
     return {'objective': loss, **terms}

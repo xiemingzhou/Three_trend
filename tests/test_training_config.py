@@ -16,7 +16,7 @@ class TrainingConfigTests(unittest.TestCase):
         self.assertEqual(ObjectiveWeights(**values).to_dict(), values)
 
     def test_source_style_weights_and_scalar_checkpoint_version(self):
-        self.assertEqual(ObjectiveWeights().to_dict(), {'kl_beta': .4, 'mse_beta': .5})
+        self.assertEqual(ObjectiveWeights().to_dict(), {'kl_beta': .4, 'mse_beta': .5, 'tpp_beta': 0.})
         self.assertEqual(CHECKPOINT_SCHEMA, 'trend_popularity_training_v2')
 
     def test_popularity_model_follows_target_task(self):
