@@ -15,6 +15,8 @@ objective = original_objective + tpp_beta * tpp_nll
 
 `--observed-otreg-strength` 控制独立的观测 ODE 能量正则，沿用原实验的 `0.1`。`run_config.json` 和检查点的 `objective_weights` 记录 `tpp_beta`。本次的 `history.jsonl` 记录每轮 `train.tpp_event_count` 与 `train.tpp_nll`，后者按有效事件数汇总各 batch。历史检查点缺失 `tpp_beta` 时按 `0` 比较。本次 `0.1` 从头训练，若中断则用同一权重从本次的 `last.pth` 续训。
 
+正式入口将有限累计曲线上超过 `1e-6` 的回落写成 `ODE_DECREASE` 日志，包含先验或后验、原始级联 ID 和下降区间。原曲线直接进入重建损失和标量预测头，求解容差沿用原配方。`history.jsonl` 的 `train_ode_monotonicity` 分开统计先验、后验受影响的样本数、样本比例和最大下降幅度。验证和最终测试在各自的 `ode_monotonicity` 中记录先验统计。遇到 `NaN` 或 `Inf` 时仍中断，训练批的 ODE 快照按原入口保存。
+
 ## TPP 训练命令
 
 复用 Twitter A 有图的 `twitter_A_images_o3600_p259200` 缓存。观测截止为 3600 秒，预测截止为 259200 秒，目标是 `(1h,72h]` 内的新增转发数。目标文件固定为 `future_to3600_tp259200_k7_v1.pkl`，对应 7 个未来箱。K=16 对应另一个分箱设置，本次对照固定 K=7。保留 6 个粉丝观测箱和 17248/3696/3695 的训练、验证、测试划分。命令按 `adebb93` 的原运行 `twitter_A_o3600_p259200_train_seed7_20261108_015214_316388` 对齐，实验变量为 `tpp_beta=0.1`。 [原运行配置](../../three-trend-log/twitter_A_o3600_p259200_train_seed7_20261108_015214_316388/run_config.json) · [原时间设置说明](twitter_time_settings_20261106.md)
@@ -42,6 +44,7 @@ git clone --branch observed-tpp-loss --single-branch "$REPO_URL" "$TPP_CODE" &&
 ```bash
 cd /mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_observed_tpp
 git branch --show-current  # 应显示 observed-tpp-loss
+git pull --ff-only origin observed-tpp-loss
 PYTHON_BIN=/mnt/network_data/personal_space/xiemingzhou/envs/xmz_concat/bin/python
 GRAPH_DATA=twitter_A_images_o3600_p259200
 DATA_DIR="data/$GRAPH_DATA"

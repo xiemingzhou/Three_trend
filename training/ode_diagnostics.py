@@ -1,7 +1,40 @@
-"""Persist a rejected future ODE solve; never create a resumable checkpoint."""
+"""Record finite future ODE decreases and persist rejected solves."""
 import json
 from pathlib import Path
 import uuid
+
+
+class ODEMonotonicityStats:
+    def __init__(self, stage, branch):
+        self.stage = stage
+        self.branch = branch
+        self.batches = 0
+        self.samples = 0
+        self.decreasing_samples = 0
+        self.decreasing_intervals = 0
+        self.max_decrease = 0.
+
+    def record(self, path, raw_ids):
+        self.batches += 1
+        self.samples += len(raw_ids)
+        diagnostics = path.get('monotonicity')
+        if diagnostics is None:
+            return
+        self.decreasing_samples += diagnostics['decreasing_samples']
+        self.decreasing_intervals += diagnostics['decreasing_intervals']
+        self.max_decrease = max(self.max_decrease, -diagnostics['min_finite_delta'])
+        examples = [{**row, 'raw_cascade_id': raw_ids[row['sample_index']]} for row in diagnostics['examples']]
+        print('ODE_DECREASE ' + json.dumps({
+            'stage': self.stage, 'branch': self.branch, 'batch': self.batches,
+            'samples': len(raw_ids), 'decreasing_samples': diagnostics['decreasing_samples'],
+            'decreasing_intervals': diagnostics['decreasing_intervals'],
+            'min_delta': diagnostics['min_finite_delta'], 'examples': examples,
+        }, ensure_ascii=False, allow_nan=False), flush=True)
+
+    def summary(self):
+        return {'samples': self.samples, 'decreasing_samples': self.decreasing_samples,
+                'decreasing_sample_fraction': self.decreasing_samples / self.samples if self.samples else 0.,
+                'decreasing_intervals': self.decreasing_intervals, 'max_decrease': self.max_decrease}
 
 
 def save_ode_failure(error, output, *, epoch, step, raw_cascade_ids):
