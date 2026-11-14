@@ -14,7 +14,7 @@ from unittest import mock
 
 from data_processing.dataset_protocol import (RUNTIME_VERSIONS, TRAIN_OPTIONS, audit_raw, cache_names, check_runtime_versions,
     comparison_columns, dataset_config, deduplicate_weibo_reposts, digest, frozen_splits, graph_user_key, matches_dataset, read_raw,
-    task_config, train_arguments, validate_raw_structure, verify_global, verify_graph)
+    raw_for_setting, task_config, train_arguments, validate_raw_structure, verify_global, verify_graph)
 from data_processing.follower_bins import (follower_value, aggregate_cascade,
                                            prepare_records as prepare_followers)
 from data_processing.future_labels import FutureLabelIndex, file_source, prepare_records as prepare_targets
@@ -53,6 +53,25 @@ def graph_fixture(raw, frozen, index, followers, split, observation):
 
 
 class DatasetProtocolTests(unittest.TestCase):
+    def test_hashtag_selects_observed_participants_before_splitting(self):
+        first, types, users = raw_fixture(count=1, times=tuple(range(8)) + (86400, 2419200, 2419201),
+                                          schema='twitter')
+        later, _, _ = raw_fixture(count=2, times=tuple(range(8)) + (259200,), schema='twitter')
+        cascades = {**first, '1001': later['1001']}
+        cascades['1000'][0][1] = -1
+        users[-1] = users['1']
+        types[-1] = types['1']
+        config = {**dataset_config('hashtag'), 'eligible_cascades': {'86400': 1, '259200': 2}}
+        raw = (cascades, types, users)
+        day, _, _ = raw_for_setting(raw, config, 86400)
+        three_days, _, _ = raw_for_setting(raw, config, 259200)
+        self.assertEqual(list(day), ['1000'])
+        self.assertEqual(list(three_days), ['1000', '1001'])
+        validate_raw_structure(raw, config)
+        self.assertEqual(follower_value(users, -1), (10, None))
+        target = prepare_targets(day, SOURCE, 86400, 2419200, 7)['records']['1000']
+        self.assertEqual(target['future_increment'], 1)
+
     def test_weibo_graph_keys_preserve_anonymous_ids_and_twitter_stays_numeric(self):
         self.assertEqual(graph_user_key('uid_A9', 'weibo', 'data/cache'), 'uid_A9')
         self.assertEqual(graph_user_key('001', 'weibo', 'data/cache'), '001')
@@ -431,6 +450,24 @@ class DatasetProtocolTests(unittest.TestCase):
             args.output.mkdir()
             with self.assertRaisesRegex(ValueError, 'output exists'):
                 worker.train(args, dataset_config('weibo'), 'fixed', task)
+
+    def test_hashtag_launch_selects_observed_follower_fusion(self):
+        config = dataset_config('hashtag')
+        task = task_config(config, 86400, 2419200)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            validation = folder / 'validation.json'
+            args = Namespace(output=folder / 'run', validation_report=validation, dataset='hashtag',
+                             output_data=folder / 'data', observation=86400, prediction=2419200, device='cuda:0')
+            record = {'commit': 'fixed', 'cache_files': {}, 'split_identity_sha256': 'split'}
+            worker.write(validation, {**record, 'status': 'PASS', 'real_prior_forward': True,
+                                      'dataset': 'hashtag', 'task_config': task, 'fusion': worker.HASHTAG_FUSION})
+            with mock.patch.object(worker, 'prepared', return_value=(record, {})), \
+                    mock.patch.object(worker, 'confirmed_environment', return_value={}), \
+                    mock.patch.object(worker, 'graph_name', return_value='hashtag'), \
+                    mock.patch.object(worker.subprocess, 'run') as child:
+                worker.train(args, config, 'fixed', task)
+            self.assertEqual(child.call_args.args[0][-2:], ['--fusion', 'observed-follower'])
 
     def test_summary_checks_ids_recipe_and_preserves_original_run(self):
         from training.config import model_config

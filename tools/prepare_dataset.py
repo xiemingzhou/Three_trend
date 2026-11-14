@@ -7,9 +7,11 @@ import json
 import os
 import pickle
 import platform
+import random
 import socket
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,13 +19,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from data_processing.dataset_protocol import (WEIBO_DEDUPLICATION_POLICY, audit_raw, cache_names,
     check_runtime_versions, comparison_columns, dataset_config, deduplicate_weibo_reposts, digest,
-    frozen_raw_identity, frozen_splits, read_raw, require, source_matches, task_config, train_arguments,
+    frozen_raw_identity, frozen_splits, raw_for_setting, read_raw, require, source_matches, task_config, train_arguments,
     validate_raw_structure, verify_global, verify_graph)
 from data_processing.follower_bins import prepare_records as prepare_followers
 from data_processing.future_labels import FutureLabelIndex, file_source, prepare_records as prepare_targets
 from data_processing.image_preprocessing import read_image_preprocessing
+from data_processing.image_media import CascadeImages
 
 WEIBO_DEDUPLICATED_FILE = 'weibo_deduplicated.pkl'
+HASHTAG_FUSION = 'observed-follower'
 
 
 def read(path):
@@ -83,13 +87,58 @@ def verify_weibo_original_source(record, config):
             'Need the frozen original Weibo source and a keep-last deduplication report')
 
 
+def checked_hashtag_gallery(photos, raw_path):
+    require(photos is not None and photos.is_dir() and photos.name == 'photos',
+            'Hashtag needs the downloaded photos directory')
+    gallery_source = photos.resolve().parent / 'datasets.pkl'
+    require(gallery_source.is_file() and gallery_source.samefile(raw_path),
+            'Gallery datasets.pkl must point to the same cleaned input')
+    return photos.resolve()
+
+
+def inspect_hashtag(raw, source, config, photos):
+    from PIL import Image
+    settings = {}
+    for observation, prediction in config['settings']:
+        selected = raw_for_setting(raw, config, observation)
+        audit = audit_raw(selected, source, {**config, 'settings': [[observation, prediction]]})
+        key = f'o{observation}_p{prediction}'
+        counts, paths = Counter(), set()
+        for cid, events in selected[0].items():
+            images = CascadeImages(photos.parent, cid, events, observation, 100, user_sequence=True)
+            counts.update(images.stats)
+            counts['cascades_with_matched_slots'] += images.stats['unique_image_files'] > 0
+            paths.update(path for slots in images.slots.values() for path in slots if path is not None)
+        sample = random.Random(7).sample(sorted(paths), min(64, len(paths)))
+        decoded = 0
+        for path in sample:
+            try:
+                with Image.open(path) as image:
+                    image.convert('RGB').load()
+                decoded += 1
+            except (OSError, ValueError, Image.DecompressionBombError):
+                continue
+        require(decoded > 0, f'{key}: no decodable observed sample images')
+        settings[key] = {**audit['settings'][key], 'structure': audit['structure'],
+                         'split_counts': audit['split_counts'],
+                         'split_identity_sha256': audit['split_identity_sha256'],
+                         'images': {**counts, 'decode_sample': len(sample), 'decoded': decoded}}
+        print(f'Hashtag {key}: {settings[key]["images"]}', flush=True)
+    return {'status': 'PASS', 'dataset': 'hashtag', 'source': source,
+            'photos': str(photos), 'split_seed': 0, 'training_seed': 7, 'settings': settings}
+
+
 def inspect(args, config, commit):
     require(args.raw is not None, 'inspect requires --raw')
     require(not args.output.exists(), 'Output exists; choose a new inspection directory')
     raw, source = read_raw(args.raw, config)
     if args.dataset == 'weibo':
         raw, deduplication = deduplicate_weibo_reposts(raw, config['settings'])
-    result = audit_raw(raw, source, config)
+    if args.dataset == 'hashtag':
+        photos = checked_hashtag_gallery(args.photos, args.raw)
+        result = inspect_hashtag(raw, source, config, photos)
+    else:
+        result = audit_raw(raw, source, config)
     result.update(commit=commit, dataset_config_sha256=digest(config), optimizer_updates=0)
     args.output.mkdir(parents=True)
     if args.dataset == 'weibo':
@@ -123,12 +172,18 @@ def prepare(args, config, commit, task):
     raw, source = read_raw(input_path, config,
                            expected_source=audit['source'] if args.dataset == 'weibo' else None)
     require(source_matches(source, audit['source']), 'Inspection/input identity differs')
-    validate_raw_structure(raw, config)
+    setting_audit, photos = audit, None
+    if args.dataset == 'hashtag':
+        setting_audit = audit['settings'][f'o{args.observation}_p{args.prediction}']
+        photos = checked_hashtag_gallery(Path(audit['photos']), input_path)
+    raw = raw_for_setting(raw, config, args.observation)
+    validate_raw_structure(raw, {**config, 'settings': [[args.observation, args.prediction]]}
+                           if args.dataset == 'hashtag' else config)
     splits = frozen_splits(raw[0])
-    require(digest(splits) == audit['split_identity_sha256'], 'Inspection split identity differs')
+    require(digest(splits) == setting_audit['split_identity_sha256'], 'Inspection split identity differs')
     names = cache_names(args.observation, args.prediction)
     child_environment = {**os.environ, 'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1'}
-    if args.dataset == 'weibo':
+    if args.dataset in ('weibo', 'hashtag'):
         targets = prepare_targets(raw[0], source, args.observation, args.prediction, 7)
         followers = follower_payload(raw, source, config, args.observation)
         del raw
@@ -136,10 +191,12 @@ def prepare(args, config, commit, task):
         data.mkdir(parents=True)
         # Relative links work on both /mnt/network_data (158) and /mnt/share (151).
         (data / 'datasets.pkl').symlink_to(os.path.relpath(input_path.resolve(), data.resolve()))
+        if photos is not None:
+            (data / 'photos').symlink_to(os.path.relpath(photos, data.resolve()), target_is_directory=True)
         dump(data / names['target'], targets)
         dump(data / names['follower'], followers)
         subprocess.run([sys.executable, '-B', '-u', str(ROOT / 'gen_emb.py'),
-            '--dataset=weibo', '--data=' + str(data) + os.sep, '--image_mode=disabled',
+            '--dataset=' + args.dataset, '--data=' + str(data) + os.sep, '--image_mode=' + config['image_mode'],
             '--observation_time=' + str(args.observation), '--prediction_time=' + str(args.prediction),
             '--max_seq=100'], cwd=ROOT, env=child_environment, check=True)
     else:
@@ -178,6 +235,8 @@ def prepare(args, config, commit, task):
               'split_identity_sha256': digest(splits), 'image_mode': config['image_mode'],
               'cache_files': fingerprints(data, names), 'validation_required': True,
               'preprocessing_environment': runtime}
+    if photos is not None:
+        record.update(photos=str(photos), audited_images=setting_audit['images'])
     write(data / 'dataset_preparation.json', record)
     print('PREPARE_COMPLETE:', data / 'dataset_preparation.json', flush=True)
 
@@ -210,7 +269,9 @@ def validate(args, config, commit, task):
     data = args.output_data
     raw, source = read_raw(data / 'datasets.pkl', config,
                            expected_source=record['source'] if args.dataset == 'weibo' else None)
-    validate_raw_structure(raw, config)
+    raw = raw_for_setting(raw, config, args.observation)
+    validate_raw_structure(raw, {**config, 'settings': [[args.observation, args.prediction]]}
+                           if args.dataset == 'hashtag' else config)
     frozen = frozen_splits(raw[0])
     require(read(data / 'frozen_split_ids.json') == frozen
             and digest(frozen) == record['split_identity_sha256'], 'Frozen split IDs changed')
@@ -232,7 +293,11 @@ def validate(args, config, commit, task):
         parts = load(data / names['graph_' + split])
         joined[split] = verify_graph(parts, split, frozen, index, followers,
                                     args.observation, config['image_mode'])
+        if args.dataset == 'hashtag':
+            joined[split]['active_image_slots'] = int(sum(sum(row) for cascade in parts[11] for row in cascade))
         del parts
+    if args.dataset == 'hashtag':
+        require(any(split['active_image_slots'] for split in joined.values()), 'Hashtag caches contain no encoded images')
     del followers
     gc.collect()
     # Import real neural dependencies only in this explicit server validation phase.
@@ -250,7 +315,8 @@ def validate(args, config, commit, task):
         ds = dataset(ds_args, task, split)
         require(len(ds) == joined[split]['cascades'], 'Actual loader coverage differs')
         del ds
-    model = build_model('variational', task, device)
+    fusion_options = {'fusion': HASHTAG_FUSION} if args.dataset == 'hashtag' else {}
+    model = build_model('variational', task, device, **fusion_options)
     train_ds = dataset(ds_args, task, 'train')
     initialize_on_training(model, 'variational', train_ds, device)
     del train_ds
@@ -279,6 +345,8 @@ def validate(args, config, commit, task):
               'gpu': torch.cuda.get_device_name(device), 'environment': runtime}
     if args.dataset == 'weibo':
         result.update(weibo_source_details(record))
+    if fusion_options:
+        result.update(fusion_options)
     write(args.output / 'report.json', result)
     print('VALIDATE_COMPLETE:', args.output / 'report.json', flush=True)
 
@@ -328,6 +396,9 @@ def train(args, config, commit, task):
     command = [sys.executable, '-B', '-u', str(ROOT / 'tools/train_trends.py'),
                *train_arguments(graph_name(args.output_data), args.output_data, args.output,
                                 args.observation, args.prediction, args.device)]
+    if args.dataset == 'hashtag':
+        require(validation.get('fusion') == HASHTAG_FUSION, 'Hashtag validation used a different fusion')
+        command.extend(['--fusion', HASHTAG_FUSION])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     write(Path(str(args.output) + '.environment.json'),
           {**confirmed_environment(), **source_details, 'commit': commit, 'dataset': args.dataset, 'task_config': task,
@@ -346,7 +417,8 @@ def summarize(args, config, commit, task):
             and report['commit'] == commit and report['task_config'] == task
             and report.get('test_used_for_selection') is False, 'Training/final test is incomplete or differs')
     from training.config import model_config, normalize_model_config
-    require(normalize_model_config(report['model_config']) == model_config('variational', task)
+    fusion_options = {'fusion': HASHTAG_FUSION} if args.dataset == 'hashtag' else {}
+    require(normalize_model_config(report['model_config']) == model_config('variational', task, **fusion_options)
             and report['objective_weights'] == {'kl_beta': 0.4, 'mse_beta': 0.5}
             and report['training_config'] == {'batch_size': 64, 'lr': .001, 'weight_decay': 1e-6,
                 'clip_norm': 5., 'patience': 10, 'seed': 7, 'max_seq': 100},
@@ -385,10 +457,11 @@ def summarize(args, config, commit, task):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('inspect', 'prepare', 'validate', 'train', 'summarize'))
-    parser.add_argument('--dataset', choices=('twitter', 'weibo'), required=True)
+    parser.add_argument('--dataset', choices=('twitter', 'weibo', 'hashtag'), required=True)
     parser.add_argument('--observation', type=int)
     parser.add_argument('--prediction', type=int)
     parser.add_argument('--raw', type=Path)
+    parser.add_argument('--photos', type=Path, help='Hashtag user-directory gallery (inspect)')
     parser.add_argument('--output-data', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--audit-report', type=Path)

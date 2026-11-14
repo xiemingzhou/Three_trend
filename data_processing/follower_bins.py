@@ -22,13 +22,18 @@ def boundaries(observation_seconds=10800, bins=6):
     return [observation_seconds * i / bins for i in range(1, bins + 1)]
 
 
+def signed_decimal_id(value):
+    digits = value.removeprefix('-')
+    return digits.isascii() and digits.isdecimal()
+
+
 def follower_value(user_info, uid, user_schema='twitter'):
     """Read an explicitly selected raw layout; retain the same missing rules."""
     if user_schema not in ('twitter', 'weibo'):
         raise ValueError('Unknown user attribute schema')
     uid = precise_id(uid)
     record = user_info.get(uid)
-    if record is None and uid.isdecimal() and str(int(uid)) == uid:
+    if record is None and (uid.isdecimal() or signed_decimal_id(uid)) and str(int(uid)) == uid:
         record = user_info.get(int(uid))
     if record is None:
         return None, 'missing_user'

@@ -140,6 +140,20 @@ class ImageMediaTests(unittest.TestCase):
         self.assertEqual(plan.slots, {0: [a], 1: [a], 2: [None]})
         self.assertEqual(plan.stats['multi_media_observed_users'], 1)
 
+    def test_hashtag_replays_download_indices_for_a_signed_user_across_events(self):
+        events = [root(('https://x/root', 'invalid')),
+                  repost('101', '-42', 20_000, ('https://x/future',)),
+                  repost('102', '-42', 100, ('https://x/a', 'https://x/b')),
+                  repost('103', '-42', 200, ('https://x/last',))]
+        events[0][0:2] = ['-100', '-42']
+        a = self.image('-100/-42/0.jpg')
+        self.image('-100/-42/1.jpg')  # Future slot advances the index only.
+        b = self.image('-100/-42/2.png')
+        self.image('-100/-42/4.jpg')  # Truncated event must not supply a file.
+        plan = CascadeImages(self.folder, '-100', events, 10800, 3, user_sequence=True)
+        self.assertEqual(plan.slots, {0: [a, None], 2: [b, None]})
+        self.assertEqual(plan.stats['missing_slots'], 2)
+
     def test_no_cross_cascade_or_recursive_image_search(self):
         self.image('200/1/0.jpg')
         self.image('100/1/nested/0.jpg')

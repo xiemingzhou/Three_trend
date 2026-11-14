@@ -1,0 +1,10 @@
+{
+  "dataset": "hashtag",
+  "raw_sha256": "14f510ff640e8cf38a9964a434ca90c7d613462b68105cbff5ea066808a70eda",
+  "raw_bytes": 721742523,
+  "cascades": 88108,
+  "user_schema": "twitter",
+  "image_mode": "enabled",
+  "settings": [[86400, 2419200], [259200, 2419200]],
+  "eligible_cascades": {"86400": 4293, "259200": 9157}
+}

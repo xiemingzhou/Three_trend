@@ -19,7 +19,7 @@ import torch
 from torch_geometric.data import Data
 from data_processing.image_media import CascadeImages, encode_image_slots
 from data_processing.image_preprocessing import start_image_preprocessing, finish_image_preprocessing, IMAGE_METADATA
-from data_processing.dataset_protocol import matches_dataset, graph_user_key
+from data_processing.dataset_protocol import matches_dataset, graph_user_key, hashtag_eligible
 
 FLAGS = flags.FLAGS
 flags.DEFINE_integer('cg_emb_dim', 80, 'dim')
@@ -28,7 +28,7 @@ flags.DEFINE_integer('num_s', 2, 'Number of s for spectral graph wavelets.')
 flags.DEFINE_integer('observation_time', 10800, 'Observation time.')
 flags.DEFINE_integer('prediction_time', 86400, 'Observation time.')
 flags.DEFINE_string('data', 'data/Twitter/', 'Dataset path.')
-flags.DEFINE_enum('dataset', '', ['', 'twitter', 'weibo'],
+flags.DEFINE_enum('dataset', '', ['', 'twitter', 'weibo', 'hashtag'],
                   'Explicit raw layout; empty preserves historical path-based selection.')
 flags.DEFINE_enum('image_mode', 'enabled', ['enabled', 'disabled'],
                   'disabled keeps GNN/text/users/times but never reads photos or loads CLIP.')
@@ -100,16 +100,15 @@ def get_max_photo_and_global_graph_and_label(filepath, seed):
 
     fr = open(filepath + 'datasets.pkl', 'rb')
     all_cascades, all_user_type, all_user_info = pickle.load(fr)
+    hashtag = matches_dataset('hashtag', FLAGS.dataset, FLAGS.data)
     for key in tqdm(all_cascades):
         all_events = all_cascades[key]
-        if matches_dataset('hashtag', FLAGS.dataset, FLAGS.data):
-            filtered_events = list(filter(lambda x: x[4] <= FLAGS.observation_time, all_events[1:]))
-            if len(filtered_events) < 9:
-                continue
+        if hashtag and not hashtag_eligible(all_events, FLAGS.observation_time):
+            continue
 
 
         images = CascadeImages(filepath, key, all_events, FLAGS.observation_time, FLAGS.max_seq,
-                               use_images=FLAGS.image_mode == 'enabled')
+                               use_images=FLAGS.image_mode == 'enabled', user_sequence=FLAGS.dataset == 'hashtag')
         max_photos = max(max_photos, images.max_slots)
         image_stats.update(images.stats)
         label = 0
@@ -185,8 +184,16 @@ def load_clip_image_encoder():
     processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
 
     def get_image_embedding(image_path):
-        with Image.open(image_path) as image, torch.no_grad():
-            inputs = processor(images=image.convert('RGB'), return_tensors="pt")
+        try:
+            with Image.open(image_path) as image:
+                rgb = image.convert('RGB')
+        except (OSError, ValueError, Image.DecompressionBombError):
+            if FLAGS.dataset == 'hashtag':
+                print(f'Unreadable Hashtag image, masking slot: {image_path}', flush=True)
+                return []
+            raise
+        with torch.no_grad():
+            inputs = processor(images=rgb, return_tensors="pt")
             image_features = model_image.get_image_features(**inputs)
         if not torch.is_tensor(image_features):
             image_features = image_features.pooler_output
@@ -241,14 +248,8 @@ def write_all_cascades(filepath, gg_emb, id2row, cascades_id_dataset_split, max_
             continue
         if cascades_id_dataset_split[key][2] != datasplit:
             continue
-        if matches_dataset('hashtag', FLAGS.dataset, FLAGS.data):
-            filtered_events = list(filter(lambda x: x[4] <= FLAGS.observation_time, all_events[1:]))
-            if len(filtered_events) < 9:
-                continue
-
-
         images = CascadeImages(filepath, key, all_events, FLAGS.observation_time, FLAGS.max_seq,
-                               use_images=FLAGS.image_mode == 'enabled')
+                               use_images=FLAGS.image_mode == 'enabled', user_sequence=FLAGS.dataset == 'hashtag')
         image_stats.update(images.stats)
         image_embeddings = {}
         cascade_temp_global_data = list()

@@ -8,7 +8,7 @@ import random
 from collections import Counter
 from pathlib import Path
 
-from .follower_bins import precise_id, prepare_records as prepare_followers
+from .follower_bins import precise_id, prepare_records as prepare_followers, signed_decimal_id
 from .future_labels import file_source, make_config, prepare_records as prepare_targets
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,13 +41,13 @@ def check_runtime_versions(versions):
 
 
 def dataset_config(name):
-    require(name in ('twitter', 'weibo'), 'Unsupported dataset')
+    require(name in ('twitter', 'weibo', 'hashtag'), 'Unsupported dataset')
     return json.loads((ROOT / 'configs/datasets' / (name + '.json')).read_text(encoding='utf-8'))
 
 
 def matches_dataset(name, selected, path):
     """Explicit selection wins; empty selection preserves legacy path detection."""
-    require(selected in ('', 'twitter', 'weibo'), 'Unsupported explicit dataset')
+    require(selected in ('', 'twitter', 'weibo', 'hashtag'), 'Unsupported explicit dataset')
     return name == selected if selected else name in str(path)
 
 
@@ -148,6 +148,20 @@ def frozen_splits(cascades):
             for i, cid in enumerate(ids)}
 
 
+def hashtag_eligible(events, observation):
+    return sum(event[4] <= observation for event in events[1:]) >= 9
+
+
+def raw_for_setting(raw, config, observation):
+    if config['dataset'] != 'hashtag':
+        return raw
+    cascades, types, users = raw
+    cascades = {cid: events for cid, events in cascades.items() if hashtag_eligible(events, observation)}
+    require(len(cascades) == config['eligible_cascades'][str(observation)],
+            'Hashtag eligible cascade count differs from the audited source')
+    return cascades, types, users
+
+
 def validate_raw_structure(raw, config):
     cascades, types, users = raw
     frozen_splits(cascades)
@@ -191,6 +205,12 @@ def validate_raw_structure(raw, config):
                 require(bool(precise), f'{cid}: empty Weibo user ID')
                 require(precise not in canonical_users or canonical_users[precise] == uid,
                         f'{cid}: colliding canonical Weibo user IDs')
+                canonical_users[precise] = uid
+            elif config['dataset'] == 'hashtag':
+                require(signed_decimal_id(precise) and str(int(precise)) == precise,
+                        f'{cid}: expected a canonical signed decimal user ID')
+                require(precise not in canonical_users or canonical_users[precise] == uid,
+                        f'{cid}: colliding canonical Hashtag user IDs')
                 canonical_users[precise] = uid
             else:
                 require(precise.isdecimal(), f'{cid}: existing Twitter graph encoder requires numeric user IDs')

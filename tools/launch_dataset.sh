@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # One explicit stage per invocation. All long jobs have a new log and PID.
 set -euo pipefail
-ACTION=${1:?Usage: launch_dataset.sh inspect|prepare|validate|train|summarize twitter|weibo [observation_seconds]}
+ACTION=${1:?Usage: launch_dataset.sh inspect|prepare|validate|train|summarize twitter|weibo|hashtag [observation_seconds]}
 DATASET=${2:?Missing dataset}
 OBSERVATION=${3:-}
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 case "$ACTION" in inspect|prepare|validate|train|summarize) ;; *) echo 'Unknown action' >&2; exit 1 ;; esac
-case "$DATASET" in twitter|weibo) ;; *) echo 'Unknown dataset' >&2; exit 1 ;; esac
+case "$DATASET" in twitter|weibo|hashtag) ;; *) echo 'Unknown dataset' >&2; exit 1 ;; esac
 : "${PYTHON_BIN:?Set an absolute existing Python executable}"
 [[ "$PYTHON_BIN" = /* && -x "$PYTHON_BIN" ]] || { echo 'Invalid PYTHON_BIN' >&2; exit 1; }
 : "${TT_OUTPUT_BASE:=$ROOT/outputs}"
@@ -30,6 +30,9 @@ case "$ACTION" in
     : "${TT_RAW:?Set the frozen original datasets.pkl path}"
     [[ "$TT_RAW" = /* ]] || { echo 'TT_RAW must be absolute' >&2; exit 1; }
     COMMAND+=(--raw "$TT_RAW")
+    if [[ "$DATASET" == hashtag && "$ACTION" == inspect ]]; then
+      COMMAND+=(--photos "${TT_PHOTOS:?Set TT_PHOTOS to the downloaded Hashtag photos directory}")
+    fi
     if [[ "$ACTION" == prepare ]]; then
       : "${TT_AUDIT_REPORT:?Set report.json from successful inspect}"
       COMMAND+=(--audit-report "$TT_AUDIT_REPORT")
