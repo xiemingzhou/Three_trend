@@ -109,8 +109,87 @@ Ctrl+C 退出 `tail` 后，后台训练继续。完成标记为 `COMPLETE`，最
 
 同一份缓存、窗口、设备、种子和训练参数下，以两路门控的 `tpp_beta=0` 为对照。按验证集单次先验 `log2` MSLE 选 best 后执行最终测试。已完成的 Twitter 1h→72h 两路无 TPP 运行 `twitter_A_o3600_p259200_k7_full_no_graph_gate_seed7_20261114_071724` 可作历史对照，其验证 MSLE 为 `0.911763`，测试 MSLE 为 `0.919940`。
 
+## 158 微博与 Hashtag 多 GPU 训练
+
+复用上文的独立代码目录，先拉取新提交，再启动各组训练。
+
+```bash
+ssh -o BatchMode=yes gpu-158
+```
+
+在 158 执行以下同步与缓存链接命令。Hashtag 使用已完成重新预处理的两个带后缀目录。原先不带后缀的 Hashtag 目录缺少 train、valid、test 图缓存。
+
+```bash
+(
+set -e
+cd /mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_full_no_graph_gate_tpp
+git switch ablation/full-no-graph-gate-tpp-loss
+git pull --ff-only origin ablation/full-no-graph-gate-tpp-loss
+mkdir -p data outputs
+
+PROJECTS=/mnt/network_data/personal_space/xiemingzhou/projects
+link_cache() {
+  local source="$1" destination="data/$2"
+  if [ -e "$destination" ] || [ -L "$destination" ]; then
+    test "$(readlink -f "$destination")" = "$(readlink -f "$source")" || {
+      echo "已有缓存链接指向不同目录：$destination" >&2
+      return 1
+    }
+  else
+    ln -sT "$source" "$destination"
+  fi
+}
+
+link_cache "$PROJECTS/Three_trend_weibo/data/weibo_o1800_p86400" weibo_o1800_p86400
+link_cache "$PROJECTS/Three_trend_weibo/data/weibo_o3600_p86400" weibo_o3600_p86400
+link_cache "$PROJECTS/Three_trend_hashtag/data/hashtag_o86400_p2419200_158_20261115_200557_3697795" hashtag_o86400_p2419200
+link_cache "$PROJECTS/Three_trend_hashtag/data/hashtag_o259200_p2419200_retry_20261115_203849_3395487" hashtag_o259200_p2419200
+)
+```
+
+四组均使用完整变分路线、两路门控、TPP 权重 `0.1`、K=7、seed 7 和上文固定训练配方。微博使用原有无图缓存，Hashtag 使用有图缓存。
+
+| 数据集 | 观测窗口 | 预测新增转发区间 | 启动参数 |
+|---|---|---|---|
+| 微博 | 0–0.5h | (0.5h,24h] | `--dataset weibo --observation 1800` |
+| 微博 | 0–1h | (1h,24h] | `--dataset weibo --observation 3600` |
+| Hashtag | 0–1天 | (1天,28天] | `--dataset hashtag --observation 86400` |
+| Hashtag | 0–3天 | (3天,28天] | `--dataset hashtag --observation 259200` |
+
+新入口 `tools/launch_two_way_tpp.py` 复用 `dataset_protocol.train_arguments` 的训练配方，显式附加 `--fusion observed-follower --tpp-beta 0.1`。每次启动只给该子进程设置一个 `CUDA_VISIBLE_DEVICES`，训练内部使用逻辑 `cuda:0`，各组生成独立的输出目录、日志、PID 和 `.launch.json`。
+
+先用 `nvidia-smi` 确认空闲 GPU。以下物理卡号 0、1、2、3 是四卡并行示例，执行前可按实际空闲卡号替换。若当前 shell 已设置 `CUDA_VISIBLE_DEVICES`，新入口会为每个训练子进程单独设置为 `--gpu` 的值。
+
+```bash
+cd /mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_full_no_graph_gate_tpp
+PYTHON_BIN=/mnt/network_data/personal_space/xiemingzhou/envs/xmz_concat/bin/python
+nvidia-smi
+
+# 只检查四组缓存与命令，尚不启动训练。
+"$PYTHON_BIN" -B tools/launch_two_way_tpp.py --dataset weibo --observation 1800 --gpu 0 --dry-run
+"$PYTHON_BIN" -B tools/launch_two_way_tpp.py --dataset weibo --observation 3600 --gpu 1 --dry-run
+"$PYTHON_BIN" -B tools/launch_two_way_tpp.py --dataset hashtag --observation 86400 --gpu 2 --dry-run
+"$PYTHON_BIN" -B tools/launch_two_way_tpp.py --dataset hashtag --observation 259200 --gpu 3 --dry-run
+```
+
+检查成功后，执行下面四条后台启动命令。每条启动后立即返回，可连续启动并行实验。
+
+```bash
+cd /mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_full_no_graph_gate_tpp
+PYTHON_BIN=/mnt/network_data/personal_space/xiemingzhou/envs/xmz_concat/bin/python
+
+"$PYTHON_BIN" -B tools/launch_two_way_tpp.py --dataset weibo --observation 1800 --gpu 0
+"$PYTHON_BIN" -B tools/launch_two_way_tpp.py --dataset weibo --observation 3600 --gpu 1
+"$PYTHON_BIN" -B tools/launch_two_way_tpp.py --dataset hashtag --observation 86400 --gpu 2
+"$PYTHON_BIN" -B tools/launch_two_way_tpp.py --dataset hashtag --observation 259200 --gpu 3
+```
+
+启动器会打印每组 `OUTPUT`、`LOG`、`REPORT` 和精确的日志查看命令。后台训练由独立会话运行，终端断开后继续。最终报告仍由正式训练入口生成，按验证集单次先验 MSLE 选 best 并完成最终测试。需要再运行同一组时，新入口会新建运行目录。续训使用 `tools/train_trends.py --resume` 并传入原配置。
+
 ## 本地验证
 
 2026-11-21，配置、数据协议、两路训练、变分模型与累计 ODE 的 72 项相关测试通过。两路模型的 TPP NLL 与手算归约一致，梯度可到达两级 GNN。记录模式保留有限回落原值和级联 ID，非有限值仍拒绝。
 
 使用 4 条训练、2 条验证和 2 条测试的 CPU 合成缓存，通过正式入口训练 1 轮，按相同权重恢复至累计 2 轮并完成最终先验测试，再用 `compare_prior_inference.py --strategy fixed_single` 完成独立先验评估。两轮各计入 10 个有效事件，检查点保存两路配置与 `tpp_beta=0.1`，改变 TPP 权重的续训被拒绝。服务器全量训练及预测效果待实测。
+
+多 GPU 启动入口的 3 项本地测试通过，覆盖四个任务的固定配方、每个子进程的 GPU 隔离、独立输出，以及缺失缓存和错误图片模式的拒绝。已在 158 只读确认上述四组真实缓存的文件齐全、任务配置匹配、图片元数据和预处理完成状态有效，7 段 Bash 命令通过 `bash -n`。本次未启动服务器训练。
