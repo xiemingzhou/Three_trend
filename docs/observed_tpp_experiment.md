@@ -68,7 +68,7 @@ ln -sT "$CACHE" "data/$GRAPH_DATA"
 )
 ```
 
-准备完成后执行后台训练。若在后续新运行前同步代码，可先在该独立目录执行 `git pull --ff-only origin ablation/full-no-graph-gate-tpp-loss`。
+准备完成后执行后台训练。若在后续新运行前同步代码，可先在该独立目录执行 `git pull --ff-only origin ablation/full-no-graph-gate-tpp-loss`。命令会先显示 GPU 状态，再要求输入本次 Twitter 训练使用的一张物理 GPU 编号。该进程通过 `CUDA_VISIBLE_DEVICES` 选择物理卡，模型内部继续使用逻辑 `cuda:0`。
 
 ```bash
 (
@@ -81,10 +81,13 @@ TO=3600
 TP=259200
 GRAPH_DATA=twitter_A_images_o3600_p259200
 DATA_DIR="data/$GRAPH_DATA"
-RUN="outputs/${GRAPH_DATA}_k7_observed_follower_tpp0p1_seed7_$(date +%Y%m%d_%H%M%S)"
+nvidia-smi
+read -r -p '输入本次 Twitter 训练使用的物理 GPU 编号: ' GPU
+[[ "$GPU" =~ ^[0-9]+$ ]] || { echo '请填写一张物理卡的数字编号' >&2; exit 1; }
+RUN="outputs/${GRAPH_DATA}_k7_observed_follower_tpp0p1_seed7_gpu${GPU}_$(date +%Y%m%d_%H%M%S)"
 
 mkdir -p outputs
-nohup "$PYTHON_BIN" -B -u tools/train_trends.py \
+nohup env CUDA_VISIBLE_DEVICES="$GPU" "$PYTHON_BIN" -B -u tools/train_trends.py \
   --route variational --fusion observed-follower --tpp-beta 0.1 \
   --graph-data "$GRAPH_DATA" \
   --global-cache "$DATA_DIR/global_${TO}.pkl" \
@@ -97,15 +100,15 @@ nohup "$PYTHON_BIN" -B -u tools/train_trends.py \
   --output "$RUN" > "${RUN}.log" 2>&1 < /dev/null &
 
 printf '%s\n' "$!" > "${RUN}.pid"
-printf 'PID=%s\nLOG=%s/%s.log\nREPORT=%s/%s/report.json\n' \
-  "$(cat "${RUN}.pid")" "$PWD" "$RUN" "$PWD" "$RUN"
+printf 'PHYSICAL_GPU=%s\nPID=%s\nLOG=%s/%s.log\nREPORT=%s/%s/report.json\n' \
+  "$GPU" "$(cat "${RUN}.pid")" "$PWD" "$RUN" "$PWD" "$RUN"
 tail -n 50 -f "${RUN}.log"
 )
 ```
 
 Ctrl+C 退出 `tail` 后，后台训练继续。完成标记为 `COMPLETE`，最终结果见打印的 `REPORT` 路径。
 
-若运行 3h→72h，使用对应的独立目录，例如 `Three_trend_full_no_graph_gate_tpp_3h72h`。准备阶段将 `GRAPH_DATA` 改为 `twitter_A_images_o10800_p259200`，`CACHE` 改为 `$PROJECTS/Three_trend/data/$GRAPH_DATA`，文件检查中的 `3600` 相应改成 `10800`。训练阶段进入该目录，设置 `TO=10800` 和同一个 `GRAPH_DATA`，`TP=259200`、K=7 和其余训练参数沿用上例。
+若运行 3h→72h，使用对应的独立目录，例如 `Three_trend_full_no_graph_gate_tpp_3h72h`。准备阶段将 `GRAPH_DATA` 改为 `twitter_A_images_o10800_p259200`，`CACHE` 改为 `$PROJECTS/Three_trend/data/$GRAPH_DATA`，文件检查中的 `3600` 相应改成 `10800`。训练阶段进入该目录，设置 `TO=10800` 和同一个 `GRAPH_DATA`，另选本次使用的物理 GPU，`TP=259200`、K=7 和其余训练参数沿用上例。
 
 同一份缓存、窗口、设备、种子和训练参数下，以两路门控的 `tpp_beta=0` 为对照。按验证集单次先验 `log2` MSLE 选 best 后执行最终测试。已完成的 Twitter 1h→72h 两路无 TPP 运行 `twitter_A_o3600_p259200_k7_full_no_graph_gate_seed7_20261114_071724` 可作历史对照，其验证 MSLE 为 `0.911763`，测试 MSLE 为 `0.919940`。
 
