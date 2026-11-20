@@ -1,0 +1,49 @@
+# 两路门控与观测期 TPP 似然实验
+
+`ablation/full-no-graph-gate-tpp-loss` 从 `ablation/full-no-graph-gate@fd5af2d` 创建，保留该版本的 Hashtag 数据接入。条件 `c` 由 ConCat 观测状态与强度积分、粉丝 TCN 两路门控生成，维度为 64。两级 GNN 为 ConCat 提供逐事件表示，先验、后验、未来累计 ODE 和标量预测头使用完整变分路线。
+
+本次复用 `observed-tpp-loss` 的似然损失接入提交 `3583f3a`。原三路 TPP 实验的测试结果对应原分支，本次两路加 TPP 的服务器效果待训练。
+
+## 似然来源与归约
+
+ConCat 原版在 `model/temporal/neural.py::logprob` 计算每条级联的事件对数强度之和减去观测窗口强度积分。在 `train.py` 第 201–205 行将 batch 对数似然之和除以有效事件数，再以 `0.1` 权重加入损失。本项目复用同一次 ConCat 前向返回的 `unvalidated_loglik` 和 `node_mask`，在 `model/objectives.py::task_objective` 接入。
+
+```text
+loglik_b = sum_valid_events(log(lambda(t_i) + 1e-8)) - Lambda_b
+tpp_nll = -sum_b(loglik_b) / sum(node_mask)
+loss = MSLE_q + 0.5 * (reconstruction_q + reconstruction_p)
+       + 0.4 * (KL(q||p) + terminal_alignment) + tpp_beta * tpp_nll
+```
+
+事件项包含根帖和保留事件，padding 跳过。事件强度在 GRU 更新前读取。图输入截断后，GRU 和事件求和使用保留事件，强度积分继续至归一化观测截止 `1`。例如 150 个观测事件只保留前 100 个，最后保留事件位于 `0.6`，积分仍覆盖 `0.6` 至 `1`。实现沿用 ConCat 的四项返回接口。
+
+`--tpp-beta` 默认 `0`，本次实验显式传 `0.1`。`run_config.json` 和检查点记录 `objective_weights.tpp_beta`。`history.jsonl` 按有效事件数汇总每轮 `tpp_nll` 并记录 `tpp_event_count`。旧检查点缺失权重字段时补为 `0`，改变权重时从头训练。同配置续训使用原运行目录的 `last.pth`。
+
+ConCat 的观测 ODE 能量正则继续使用 `--observed-otreg-strength 0.1`，通过自定义反向传播参与梯度计算。
+
+## 训练入口与配方
+
+正式训练入口为 `tools/train_trends.py`。两路加 TPP 需同时显式指定 `--fusion observed-follower --tpp-beta 0.1`，省略时分别为三路与权重 `0`。数据准备仍可复用原分支的工具和缓存。
+
+下例使用 Twitter A 有图 1h→72h、K=7。3h→72h 时将 `TO=10800`，`GRAPH_DATA=twitter_A_images_o10800_p259200`，使用对应缓存。
+
+```bash
+TO=3600
+TP=259200
+GRAPH_DATA=twitter_A_images_o3600_p259200
+DATA_DIR="data/$GRAPH_DATA"
+RUN="outputs/${GRAPH_DATA}_k7_observed_follower_tpp0p1_seed7_$(date +%Y%m%d_%H%M%S)"
+
+python -B -u tools/train_trends.py \
+  --route variational --fusion observed-follower --tpp-beta 0.1 \
+  --graph-data "$GRAPH_DATA" \
+  --global-cache "$DATA_DIR/global_${TO}.pkl" \
+  --follower-cache "$DATA_DIR/follower_to${TO}_l6_v1.pkl" \
+  --target-cache "$DATA_DIR/future_to${TO}_tp${TP}_k7_v1.pkl" \
+  --max-seq 100 --epochs 50 --patience 10 --batch-size 64 --seed 7 --device cuda:0 \
+  --lr 0.001 --weight-decay 1e-6 --clip-norm 5 --kl-beta 0.4 --mse-beta 0.5 \
+  --attribute-graph-direction bidirectional --observed-otreg-strength 0.1 \
+  --future-ode-rtol 1e-5 --future-ode-atol 1e-7 --log-every 25 --output "$RUN"
+```
+
+同一份缓存、窗口、设备、种子和训练参数下，以两路门控的 `tpp_beta=0` 为对照。按验证集单次先验 `log2` MSLE 选 best 后执行最终测试。已完成的 Twitter 1h→72h 两路无 TPP 运行 `twitter_A_o3600_p259200_k7_full_no_graph_gate_seed7_20261114_071724` 可作历史对照，其验证 MSLE 为 `0.911763`，测试 MSLE 为 `0.919940`。

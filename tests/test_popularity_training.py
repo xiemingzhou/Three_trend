@@ -218,9 +218,19 @@ class PopularityTrainingTests(unittest.TestCase):
 
         model.train()
         noise = torch.zeros(2, model.head.latent_hidden)
-        generated, losses = train_forward(model, 'variational', batch, device, ObjectiveWeights(), noise, noise)
+        generated, losses = train_forward(model, 'variational', batch, device,
+                                          ObjectiveWeights(tpp_beta=.1), noise, noise)
         self.assertEqual(generated['prediction_source'], 'posterior')
+        # The two-way condition retains the same ConCat likelihood and event mask.
+        from model.objectives import task_objective
+        base = task_objective('variational', generated, batch['targets'], ObjectiveWeights())
+        loglik = generated['unvalidated_loglik']
+        loglik.retain_grad()
+        self.assertEqual(int(losses['tpp_event_count']), 4)
+        torch.testing.assert_close(losses['tpp_nll'], -loglik.sum() / 4)
+        torch.testing.assert_close(losses['objective'], base['objective'] + .1 * losses['tpp_nll'])
         losses['objective'].backward()
+        torch.testing.assert_close(loglik.grad, torch.full_like(loglik, -.1 / 4))
         for gnn in (backbone.tweet_gnn, backbone.cascade_gnn):
             gradients = [p.grad for p in gnn.parameters() if p.grad is not None]
             self.assertTrue(gradients and all(torch.isfinite(g).all() for g in gradients))
