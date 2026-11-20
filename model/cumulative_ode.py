@@ -13,6 +13,9 @@ from torchdiffeq import odeint_adjoint
 from data_processing.future_labels import cumulative_time_grid
 
 
+MONOTONICITY_TOLERANCE = 1e-6
+
+
 class CumulativeODEError(FloatingPointError):
     """Reject an invalid solve, retaining just enough state for isolated replay."""
     def __init__(self, diagnostics, snapshot):
@@ -22,17 +25,19 @@ class CumulativeODEError(FloatingPointError):
             'Cumulative ODE trajectory is nonfinite or decreases: '
             f'latent_nonfinite={diagnostics["latent_nonfinite"]}, '
             f'log_count_nonfinite={diagnostics["log_count_nonfinite"]}, '
+            f'delta_nonfinite={diagnostics["delta_nonfinite"]}, '
             f'min_delta={diagnostics["min_finite_delta"]}, '
             f'decreasing_intervals={diagnostics["decreasing_intervals"]}; '
             'threshold=-1e-6 (unchanged)')
 
 
 def trajectory_diagnostics(latent, log_count, times):
-    """Bounded, JSON-safe failure details; do not repair any solver output."""
+    """Bounded, JSON-safe trajectory diagnostics."""
     delta = log_count[1:] - log_count[:-1]
     finite = delta[torch.isfinite(delta)]
     finite_count = log_count[torch.isfinite(log_count)]
-    locations = (delta < -1e-6).nonzero()[:8].detach().cpu().tolist()
+    decreases = delta < -MONOTONICITY_TOLERANCE
+    locations = decreases.nonzero()[:8].detach().cpu().tolist()
     examples = []
     for interval, sample, channel in locations:
         examples.append({'sample_index': sample, 'interval': interval,
@@ -46,13 +51,15 @@ def trajectory_diagnostics(latent, log_count, times):
                 example[key] = None
     return {'latent_nonfinite': int((~torch.isfinite(latent)).sum().item()),
             'log_count_nonfinite': int((~torch.isfinite(log_count)).sum().item()),
+            'delta_nonfinite': int((~torch.isfinite(delta)).sum().item()),
             'latent_nonfinite_indices': (~torch.isfinite(latent)).nonzero()[:8].detach().cpu().tolist(),
             'log_count_nonfinite_indices': (~torch.isfinite(log_count)).nonzero()[:8].detach().cpu().tolist(),
             'finite_log_count_min': finite_count.min().item() if finite_count.numel() else None,
             'finite_log_count_max': finite_count.max().item() if finite_count.numel() else None,
             'min_finite_delta': finite.min().item() if finite.numel() else None,
-            'decreasing_intervals': int((delta < -1e-6).sum().item()),
-            'monotonicity_tolerance': 1e-6, 'examples': examples}
+            'decreasing_intervals': int(decreases.sum().item()),
+            'decreasing_samples': int(decreases.any(dim=0).any(dim=-1).sum().item()),
+            'monotonicity_tolerance': MONOTONICITY_TOLERANCE, 'examples': examples}
 
 
 def cumulative_log_targets(observed_reposts, future_bin_counts, *, reference):
@@ -89,11 +96,12 @@ def cumulative_log_targets(observed_reposts, future_bin_counts, *, reference):
 
 
 def integrate_cumulative_trend(ode_func, initial_latent, *, future_edges,
-                               observation_fraction, rtol=1e-5, atol=1e-7):
+                               observation_fraction, rtol=1e-5, atol=1e-7, record_finite_decreases=False):
     """Shared ODE solve with a sampled latent [B,H] and root quantity zero.
 
     Returns log_cumulative[B,K+1] and latent_trajectory[B,K+1,H]. Both start
-    at To, excluding integration time zero. Sampling remains the head's job.
+    at To, excluding integration time zero. Record mode also returns
+    monotonicity diagnostics for a finite trajectory with decreases.
     """
     if (not torch.is_tensor(initial_latent) or initial_latent.ndim != 2
             or min(initial_latent.shape) < 1 or not torch.is_floating_point(initial_latent)
@@ -108,10 +116,16 @@ def integrate_cumulative_trend(ode_func, initial_latent, *, future_edges,
     latent, log_count = odeint_adjoint(
         ode_func, (initial_latent, initial_latent.new_zeros(initial_latent.shape[0], 1)),
         times, method='dopri5', atol=atol, rtol=rtol)
-    if (not torch.isfinite(latent).all() or not torch.isfinite(log_count).all()
-            or (log_count[1:] - log_count[:-1] < -1e-6).any()):
+    result = {'log_cumulative': log_count[1:, :, 0].transpose(0, 1),
+              'latent_trajectory': latent[1:].transpose(0, 1)}
+    delta = log_count[1:] - log_count[:-1]
+    nonfinite = not (torch.isfinite(latent).all() & torch.isfinite(log_count).all() & torch.isfinite(delta).all())
+    if nonfinite or (delta < -MONOTONICITY_TOLERANCE).any():
         diagnostics = trajectory_diagnostics(latent, log_count, times)
         diagnostics['initial_latent_absmax'] = initial_latent.abs().max().item()
+        if record_finite_decreases and not nonfinite:
+            result['monotonicity'] = diagnostics
+            return result
         snapshot = {'schema': 'cumulative_ode_failure_v1',
                     'ode_class': type(ode_func).__name__,
                     'state_dict': {k: v.detach().cpu().clone() for k, v in ode_func.state_dict().items()},
@@ -120,5 +134,4 @@ def integrate_cumulative_trend(ode_func, initial_latent, *, future_edges,
                     'rtol': rtol, 'atol': atol, 'dtype': str(initial_latent.dtype),
                     'device': str(initial_latent.device), 'diagnostics': diagnostics}
         raise CumulativeODEError(diagnostics, snapshot)
-    return {'log_cumulative': log_count[1:, :, 0].transpose(0, 1),
-            'latent_trajectory': latent[1:].transpose(0, 1)}
+    return result

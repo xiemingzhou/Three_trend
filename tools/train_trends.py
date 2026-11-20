@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from data_processing.future_labels import FutureLabelIndex, file_source
 from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
-from model.cumulative_ode import CumulativeODEError
-from training.ode_diagnostics import save_ode_failure
+from model.cumulative_ode import CumulativeODEError, MONOTONICITY_TOLERANCE
+from training.ode_diagnostics import ODEMonotonicityStats, save_ode_failure
 from training.config import (ObjectiveWeights, model_config, normalize_model_config, normalize_objective_weights,
                              DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                              DEFAULT_OBSERVED_OTREG_STRENGTH, DEFAULT_FUSION, FUSION_CHOICES)
@@ -96,6 +96,7 @@ def main():
                         future_ode_atol=args.future_ode_atol,
                         attribute_graph_direction=args.attribute_graph_direction,
                         observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion)
+    model.head.record_finite_decreases = True
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     generator = torch.Generator().manual_seed(args.seed)
     first_epoch, best_epoch, best_pop, stale, history = 0, -1, float('inf'), 0, []
@@ -143,6 +144,8 @@ def main():
                 'objective_weights': weights.to_dict(), 'commit': commit,
                 'resume': str(args.resume) if args.resume else None, 'device': str(device),
                 'torch': torch.__version__, 'tpp_enabled': tpp_enabled,
+                'future_ode_monotonicity': {'finite_decrease': 'record', 'nonfinite': 'abort',
+                                            'tolerance': MONOTONICITY_TOLERANCE},
                 'image_mode': args.image_mode, 'image_preprocessing': image_record,
                 'log_every': args.log_every,
                 'popularity_target': 'reposts in (To,Tp]', 'training_prediction_source': 'posterior',
@@ -156,9 +159,12 @@ def main():
         model.train()
         running, seen, steps = {}, 0, 0
         tpp_nll_sum, tpp_event_count = 0., 0
+        ode_monotonicity = {branch: ODEMonotonicityStats(f'train epoch={epoch}', branch)
+                            for branch in ('prior', 'posterior')}
         for step, batch in enumerate(train_batches, 1):
             try:
-                terms, grad_norm = train_step(model, args.route, batch, optimizer, device, weights, args.clip_norm)
+                terms, grad_norm = train_step(model, args.route, batch, optimizer, device, weights, args.clip_norm,
+                                              ode_monotonicity=ode_monotonicity)
             except CumulativeODEError as error:
                 print(f'ODE_FAILURE epoch={epoch} step={step}: {error}', flush=True)
                 try:
@@ -180,7 +186,8 @@ def main():
                 print(f'TRAIN epoch={epoch} step={step}/{len(train_batches)} '
                       f'samples={seen}/{len(train_ds)} elapsed={time.perf_counter()-started:.1f}s '
                       f'objective={terms["objective"]:.6g}', flush=True)
-        validation, _ = evaluate(model, args.route, valid_batches, device, args.seed)
+        validation, _ = evaluate(model, args.route, valid_batches, device, args.seed,
+                                 ode_stage=f'validation epoch={epoch}')
         improved = validation['pop'] < best_pop
         if improved:
             best_pop, best_epoch, stale = validation['pop'], epoch, 0
@@ -190,6 +197,7 @@ def main():
         if tpp_enabled:
             train_metrics.update(tpp_nll=tpp_nll_sum / tpp_event_count, tpp_event_count=tpp_event_count)
         row = {'epoch': epoch, 'optimizer_steps': steps, 'train': train_metrics,
+               'train_ode_monotonicity': {branch: stats.summary() for branch, stats in ode_monotonicity.items()},
                'validation': validation, 'best_epoch': best_epoch, 'best_validation_pop': best_pop,
                'last_preclip_gradient_norm': grad_norm, 'seconds': time.perf_counter() - started}
         history.append(row)
@@ -217,7 +225,8 @@ def main():
     test_metrics = None
     if not args.skip_test:
         test_ds = dataset(args, task, 'test')
-        test_metrics, predictions = evaluate(model, args.route, loader(test_ds, args.batch_size), device, args.seed)
+        test_metrics, predictions = evaluate(model, args.route, loader(test_ds, args.batch_size), device, args.seed,
+                                             ode_stage='test')
         (output / 'test_predictions.json').write_text(json.dumps(predictions, ensure_ascii=False, indent=2), encoding='utf-8')
     report = {**run_info, 'status': 'COMPLETE', 'task_training': True, 'real_target_supervision_performed': True,
               'completed_epochs': history[-1]['epoch'] + 1, 'best_epoch': best_epoch,

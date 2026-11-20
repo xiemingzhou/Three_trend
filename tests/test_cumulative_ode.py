@@ -149,6 +149,32 @@ class CumulativeODETests(unittest.TestCase):
                 self.assertEqual(error.diagnostics['examples'][0]['sample_index'], 1)
                 self.assertLess(error.diagnostics['min_finite_delta'], -1e-6)
 
+    def test_record_mode_preserves_finite_decreases_and_rejects_nonfinite_states(self):
+        import torch
+        from model.cumulative_ode import CumulativeODEError, integrate_cumulative_trend
+        from training.ode_diagnostics import ODEMonotonicityStats
+
+        for kind in ('decrease', 'latent_nan', 'count_inf'):
+            dynamics, z0, latent, count = self.failure_fixture(kind)
+            with patch('model.cumulative_ode.odeint_adjoint', return_value=(latent, count)):
+                if kind != 'decrease':
+                    with self.assertRaises(CumulativeODEError):
+                        integrate_cumulative_trend(dynamics, z0, future_edges=[i/7 for i in range(1, 8)],
+                                                   observation_fraction=1/8, record_finite_decreases=True)
+                    continue
+                result = integrate_cumulative_trend(
+                    dynamics, z0, future_edges=[i/7 for i in range(1, 8)],
+                    observation_fraction=1/8, record_finite_decreases=True)
+            torch.testing.assert_close(result['log_cumulative'], count[1:, :, 0].T, rtol=0, atol=0)
+            stats = ODEMonotonicityStats('train epoch=1', 'posterior')
+            output = io.StringIO()
+            with redirect_stdout(output):
+                stats.record(result, ['a', 'b'])
+            logged = json.loads(output.getvalue().removeprefix('ODE_DECREASE '))
+            self.assertEqual(logged['examples'][0]['raw_cascade_id'], 'b')
+            self.assertEqual(stats.summary()['decreasing_samples'], 1)
+            self.assertEqual(stats.summary()['decreasing_sample_fraction'], .5)
+
     def test_failure_snapshot_is_isolated_loadable_and_replay_is_bounded(self):
         import torch
         from model.cumulative_ode import CumulativeODEError, integrate_cumulative_trend

@@ -21,6 +21,12 @@ loss = MSLE_q + 0.5 * (reconstruction_q + reconstruction_p)
 
 ConCat 的观测 ODE 能量正则继续使用 `--observed-otreg-strength 0.1`，通过自定义反向传播参与梯度计算。
 
+## 未来 ODE 回落记录
+
+复用 `observed-tpp-loss@7ce54c2` 的处理。正式训练、验证和最终测试对超过 `1e-6` 的有限回落记录 `ODE_DECREASE` 并继续使用原始曲线。`history.jsonl` 分开统计先验和后验的受影响样本比例、区间数和最大回落。遇到 `NaN`、`Inf` 或非有限相邻差值时仍中断并保存训练失败快照。求解容差为 `rtol=1e-5`、`atol=1e-7`。
+
+旧两路无 TPP 3h→72h 运行曾因有限回落中断。本分支的回落处理是额外的运行行为变更，比较历史运行时需记录这一差异。
+
 ## 训练入口与配方
 
 正式训练入口为 `tools/train_trends.py`。两路加 TPP 需同时显式指定 `--fusion observed-follower --tpp-beta 0.1`，省略时分别为三路与权重 `0`。数据准备仍可复用原分支的工具和缓存。
@@ -47,3 +53,9 @@ python -B -u tools/train_trends.py \
 ```
 
 同一份缓存、窗口、设备、种子和训练参数下，以两路门控的 `tpp_beta=0` 为对照。按验证集单次先验 `log2` MSLE 选 best 后执行最终测试。已完成的 Twitter 1h→72h 两路无 TPP 运行 `twitter_A_o3600_p259200_k7_full_no_graph_gate_seed7_20261114_071724` 可作历史对照，其验证 MSLE 为 `0.911763`，测试 MSLE 为 `0.919940`。
+
+## 本地验证
+
+2026-11-21，配置、数据协议、两路训练、变分模型与累计 ODE 的 72 项相关测试通过。两路模型的 TPP NLL 与手算归约一致，梯度可到达两级 GNN。记录模式保留有限回落原值和级联 ID，非有限值仍拒绝。
+
+使用 4 条训练、2 条验证和 2 条测试的 CPU 合成缓存，通过正式入口训练 1 轮，按相同权重恢复至累计 2 轮并完成最终先验测试，再用 `compare_prior_inference.py --strategy fixed_single` 完成独立先验评估。两轮各计入 10 个有效事件，检查点保存两路配置与 `tpp_beta=0.1`，改变 TPP 权重的续训被拒绝。服务器全量训练及预测效果待实测。

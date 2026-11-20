@@ -17,6 +17,7 @@ from .config import (CHECKPOINT_SCHEMA, model_config,
                      DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                      DEFAULT_OBSERVED_OTREG_STRENGTH, DEFAULT_FUSION)
 from .metrics import mmcas_metrics
+from .ode_diagnostics import ODEMonotonicityStats
 
 
 def seed_all(seed):
@@ -100,9 +101,12 @@ def train_forward(model, route, batch, device, weights, prior_noise=None, poster
     return generated, task_objective(route, generated, batch['targets'], weights)
 
 
-def train_step(model, route, batch, optimizer, device, weights, clip_norm=5.):
+def train_step(model, route, batch, optimizer, device, weights, clip_norm=5., *, ode_monotonicity=None):
     optimizer.zero_grad(set_to_none=True)
     generated, losses = train_forward(model, route, batch, device, weights)
+    if ode_monotonicity is not None:
+        for branch, stats in ode_monotonicity.items():
+            stats.record(generated[f'{branch}_path'], batch['raw_cascade_ids'])
     losses['objective'].backward()
     for name, parameter in model.named_parameters():
         if parameter.grad is not None and not torch.isfinite(parameter.grad).all():
@@ -125,12 +129,13 @@ def fixed_prior_noise(raw_ids, hidden, seed, device, dtype=torch.float32, *, sam
     return torch.stack(draws).to(device)
 
 
-def evaluate(model, route, batches, device, seed):
+def evaluate(model, route, batches, device, seed, *, ode_stage=None):
     """Prior-only prediction; targets are read only by metrics AFTER predict."""
     mode = model.training
     model.eval()
     totals = {'pop': 0., 'popularity_mae': 0., 'legacy_get_smape': 0.}
     count, predictions = 0, []
+    monotonicity = ODEMonotonicityStats(ode_stage, 'prior') if ode_stage is not None else None
     try:
         with torch.no_grad():
             for batch in batches:
@@ -140,6 +145,8 @@ def evaluate(model, route, batches, device, seed):
                 out = model.predict(**inputs, noise=noise)
                 if out.get('prediction_source') != 'prior':
                     raise ValueError('Evaluation must use the prior path')
+                if monotonicity is not None:
+                    monotonicity.record(out, batch['raw_cascade_ids'])
                 terms = prediction_terms(out, batch['targets'])
                 b = len(batch['raw_cascade_ids'])
                 totals['pop'] += float(terms['pop']) * b
@@ -160,6 +167,8 @@ def evaluate(model, route, batches, device, seed):
     metrics.update(cascades=count, posterior_used=False, samples=1,
                    mmcas=mmcas_metrics([p['popularity'] for p in predictions],
                                        [p['target_popularity'] for p in predictions]))
+    if monotonicity is not None:
+        metrics['ode_monotonicity'] = {'prior': monotonicity.summary()}
     return metrics, predictions
 
 

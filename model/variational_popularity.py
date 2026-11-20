@@ -58,6 +58,7 @@ class VariationalPopularityHead(nn.Module):
         self.future_bins, self.condition_hidden, self.latent_hidden = future_bins, condition_hidden, latent_hidden
         self.observation_fraction = float(observation_fraction)
         self.rtol, self.atol = rtol, atol
+        self.record_finite_decreases = False
         self.register_buffer('future_edges', edges)
         self.curve_encoder = CurveEncoder(latent_hidden, heads)
         self.prior_distribution = MLP(
@@ -105,7 +106,8 @@ class VariationalPopularityHead(nn.Module):
     def _solve(self, z):
         return integrate_cumulative_trend(
             self.intensity_ode_func, z, future_edges=self.future_edges.tolist(),
-            observation_fraction=self.observation_fraction, rtol=self.rtol, atol=self.atol)
+            observation_fraction=self.observation_fraction, rtol=self.rtol, atol=self.atol,
+            record_finite_decreases=self.record_finite_decreases)
 
     def readout(self, condition, log_trend):
         if (log_trend.shape != (condition.shape[0], self.future_bins + 1)
