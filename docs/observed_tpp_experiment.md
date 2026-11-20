@@ -31,16 +31,60 @@ ConCat 的观测 ODE 能量正则继续使用 `--observed-otreg-strength 0.1`，
 
 正式训练入口为 `tools/train_trends.py`。两路加 TPP 需同时显式指定 `--fusion observed-follower --tpp-beta 0.1`，省略时分别为三路与权重 `0`。数据准备仍可复用原分支的工具和缓存。
 
-下例使用 Twitter A 有图 1h→72h、K=7。3h→72h 时将 `TO=10800`，`GRAPH_DATA=twitter_A_images_o10800_p259200`，使用对应缓存。
+以下命令在 158 使用独立代码目录 `/mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_full_no_graph_gate_tpp`，运行 Twitter A 有图 1h→72h、K=7、seed 7。缓存来自 `Three_trend_2/data/twitter_A_images_o3600_p259200`。Python 使用既有 `xmz_concat` 环境。
 
 ```bash
+ssh -o BatchMode=yes gpu-158
+```
+
+首次在 158 准备独立目录。代码、日志和检查点写入新目录，已有缓存通过软链接读取。
+
+```bash
+(
+set -e
+
+PROJECTS=/mnt/network_data/personal_space/xiemingzhou/projects
+CODE="$PROJECTS/Three_trend_full_no_graph_gate_tpp"
+BRANCH=ablation/full-no-graph-gate-tpp-loss
+GRAPH_DATA=twitter_A_images_o3600_p259200
+CACHE="$PROJECTS/Three_trend_2/data/$GRAPH_DATA"
+PYTHON_BIN=/mnt/network_data/personal_space/xiemingzhou/envs/xmz_concat/bin/python
+
+test -x "$PYTHON_BIN" || { echo "找不到 Python：$PYTHON_BIN" >&2; exit 1; }
+for file in datasets.pkl global_3600.pkl follower_to3600_l6_v1.pkl \
+  future_to3600_tp259200_k7_v1.pkl train_t3600_s100.pkl \
+  valid_t3600_s100.pkl test_t3600_s100.pkl image_preprocessing.json; do
+  test -r "$CACHE/$file" || { echo "找不到缓存：$CACHE/$file" >&2; exit 1; }
+done
+
+cd "$PROJECTS"
+git clone --branch "$BRANCH" --single-branch \
+  https://github.com/xiemingzhou/Three_trend.git "$CODE"
+cd "$CODE"
+git switch "$BRANCH"
+git log -1 --oneline
+mkdir -p data outputs
+ln -sT "$CACHE" "data/$GRAPH_DATA"
+)
+```
+
+准备完成后执行后台训练。若在后续新运行前同步代码，可先在该独立目录执行 `git pull --ff-only origin ablation/full-no-graph-gate-tpp-loss`。
+
+```bash
+(
+set -e
+
+cd /mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_full_no_graph_gate_tpp
+test "$(git branch --show-current)" = ablation/full-no-graph-gate-tpp-loss
+PYTHON_BIN=/mnt/network_data/personal_space/xiemingzhou/envs/xmz_concat/bin/python
 TO=3600
 TP=259200
 GRAPH_DATA=twitter_A_images_o3600_p259200
 DATA_DIR="data/$GRAPH_DATA"
 RUN="outputs/${GRAPH_DATA}_k7_observed_follower_tpp0p1_seed7_$(date +%Y%m%d_%H%M%S)"
 
-python -B -u tools/train_trends.py \
+mkdir -p outputs
+nohup "$PYTHON_BIN" -B -u tools/train_trends.py \
   --route variational --fusion observed-follower --tpp-beta 0.1 \
   --graph-data "$GRAPH_DATA" \
   --global-cache "$DATA_DIR/global_${TO}.pkl" \
@@ -49,8 +93,19 @@ python -B -u tools/train_trends.py \
   --max-seq 100 --epochs 50 --patience 10 --batch-size 64 --seed 7 --device cuda:0 \
   --lr 0.001 --weight-decay 1e-6 --clip-norm 5 --kl-beta 0.4 --mse-beta 0.5 \
   --attribute-graph-direction bidirectional --observed-otreg-strength 0.1 \
-  --future-ode-rtol 1e-5 --future-ode-atol 1e-7 --log-every 25 --output "$RUN"
+  --future-ode-rtol 1e-5 --future-ode-atol 1e-7 --log-every 25 \
+  --output "$RUN" > "${RUN}.log" 2>&1 < /dev/null &
+
+printf '%s\n' "$!" > "${RUN}.pid"
+printf 'PID=%s\nLOG=%s/%s.log\nREPORT=%s/%s/report.json\n' \
+  "$(cat "${RUN}.pid")" "$PWD" "$RUN" "$PWD" "$RUN"
+tail -n 50 -f "${RUN}.log"
+)
 ```
+
+Ctrl+C 退出 `tail` 后，后台训练继续。完成标记为 `COMPLETE`，最终结果见打印的 `REPORT` 路径。
+
+若运行 3h→72h，使用对应的独立目录，例如 `Three_trend_full_no_graph_gate_tpp_3h72h`。准备阶段将 `GRAPH_DATA` 改为 `twitter_A_images_o10800_p259200`，`CACHE` 改为 `$PROJECTS/Three_trend/data/$GRAPH_DATA`，文件检查中的 `3600` 相应改成 `10800`。训练阶段进入该目录，设置 `TO=10800` 和同一个 `GRAPH_DATA`，`TP=259200`、K=7 和其余训练参数沿用上例。
 
 同一份缓存、窗口、设备、种子和训练参数下，以两路门控的 `tpp_beta=0` 为对照。按验证集单次先验 `log2` MSLE 选 best 后执行最终测试。已完成的 Twitter 1h→72h 两路无 TPP 运行 `twitter_A_o3600_p259200_k7_full_no_graph_gate_seed7_20261114_071724` 可作历史对照，其验证 MSLE 为 `0.911763`，测试 MSLE 为 `0.919940`。
 
