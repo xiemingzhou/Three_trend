@@ -18,7 +18,7 @@ from data_processing.image_preprocessing import read_image_preprocessing
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--dataset', choices=('weibo', 'hashtag'), required=True)
+    parser.add_argument('--dataset', choices=('twitter', 'weibo', 'hashtag'), required=True)
     parser.add_argument('--observation', type=int, required=True, help='Observation cutoff in seconds')
     parser.add_argument('--gpu', required=True, help='One physical GPU index or GPU UUID')
     parser.add_argument('--output-root', type=Path, default=ROOT / 'outputs')
@@ -30,9 +30,10 @@ def main(argv=None):
     if not (gpu_is_index or gpu_is_uuid):
         parser.error('Select one physical GPU index or GPU UUID')
     config = dataset_config(args.dataset)
-    prediction = config['settings'][0][1]
+    prediction = 259200 if args.dataset == 'twitter' else config['settings'][0][1]
     task = task_config(config, args.observation, prediction)
-    graph_data = f'{args.dataset}_o{args.observation}_p{prediction}'
+    graph_prefix = 'twitter_A_images' if args.dataset == 'twitter' else args.dataset
+    graph_data = f'{graph_prefix}_o{args.observation}_p{prediction}'
     data = ROOT / 'data' / graph_data
     names = cache_names(args.observation, prediction)
     missing = [str(data / name) for name in names.values() if not (data / name).is_file()]

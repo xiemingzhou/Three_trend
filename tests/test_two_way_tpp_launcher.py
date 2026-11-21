@@ -14,11 +14,11 @@ from tools import launch_two_way_tpp as launcher
 
 
 class TwoWayTPPLauncherTests(unittest.TestCase):
-    def cache(self, root, dataset, observation):
+    def cache(self, root, dataset, observation, *, prediction=None, graph_data=None):
         config = dataset_config(dataset)
-        prediction = config['settings'][0][1]
+        prediction = config['settings'][0][1] if prediction is None else prediction
         task = task_config(config, observation, prediction)
-        data = root / 'data' / f'{dataset}_o{observation}_p{prediction}'
+        data = root / 'data' / (graph_data or f'{dataset}_o{observation}_p{prediction}')
         data.mkdir(parents=True)
         names = cache_names(observation, prediction)
         for name in names.values():
@@ -34,20 +34,28 @@ class TwoWayTPPLauncherTests(unittest.TestCase):
             'prediction_seconds': prediction, 'max_seq': 100}), encoding='utf-8')
         return data
 
-    def test_four_tasks_reuse_fixed_recipe_and_select_two_way_tpp(self):
+    def test_six_tasks_reuse_fixed_recipe_and_select_two_way_tpp(self):
+        tasks = (
+            ('twitter', 3600, 259200, 'twitter_A_images_o3600_p259200'),
+            ('twitter', 10800, 259200, 'twitter_A_images_o10800_p259200'),
+            ('weibo', 1800, 86400, 'weibo_o1800_p86400'),
+            ('weibo', 3600, 86400, 'weibo_o3600_p86400'),
+            ('hashtag', 86400, 2419200, 'hashtag_o86400_p2419200'),
+            ('hashtag', 259200, 2419200, 'hashtag_o259200_p2419200'),
+        )
         with tempfile.TemporaryDirectory() as folder, patch.object(launcher.subprocess, 'Popen') as child:
             root = Path(folder)
             with patch.object(launcher, 'ROOT', root):
-                for dataset, observation in (('weibo', 1800), ('weibo', 3600),
-                                             ('hashtag', 86400), ('hashtag', 259200)):
-                    self.cache(root, dataset, observation)
+                for dataset, observation, prediction, graph_data in tasks:
+                    self.cache(root, dataset, observation, prediction=prediction, graph_data=graph_data)
                     output = io.StringIO()
                     with redirect_stdout(output):
                         launcher.main(['--dataset', dataset, '--observation', str(observation),
                                        '--gpu', '2', '--dry-run'])
                     command = output.getvalue()
                     for option in ('--fusion observed-follower', '--tpp-beta 0.1', '--device cuda:0',
-                                   '--batch-size 64', '--seed 7', '--epochs 50'):
+                                   '--batch-size 64', '--seed 7', '--epochs 50', f'--graph-data {graph_data}',
+                                   f'future_to{observation}_tp{prediction}_k7_v1.pkl'):
                         self.assertIn(option, command)
                     self.assertIn('CUDA_VISIBLE_DEVICES=2', command)
                 child.assert_not_called()
