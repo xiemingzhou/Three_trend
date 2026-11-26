@@ -18,6 +18,9 @@ def normalize_model_config(config):
     result = dict(config)
     if result.setdefault('fusion', DEFAULT_FUSION) not in FUSION_CHOICES:
         raise ValueError('Unknown fusion type')
+    enabled = result.setdefault('retrieval_center_enabled', False)
+    if not isinstance(enabled, bool) or (enabled and result['fusion'] != 'observed-follower'):
+        raise ValueError('Retrieval center requires the observed-follower fusion')
     direction = result.setdefault('attribute_graph_direction', 'outward')
     if direction not in ('outward', 'bidirectional'):
         raise ValueError('Attribute graph direction must be outward or bidirectional')
@@ -58,11 +61,12 @@ def model_config(route, task, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
                  future_ode_atol=DEFAULT_FUTURE_ODE_ATOL,
                  attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                  observed_otreg_strength=DEFAULT_OBSERVED_OTREG_STRENGTH,
-                 fusion=DEFAULT_FUSION):
+                 fusion=DEFAULT_FUSION, retrieval_center_enabled=False):
     if route != 'variational':
         raise ValueError('Only the variational popularity route is supported')
     return normalize_model_config({'future_bins': task['future_bins'], 'include_follower': True, 'fusion': fusion,
             'attribute_graph_direction': attribute_graph_direction,
+            'retrieval_center_enabled': retrieval_center_enabled,
             'observed_otreg_strength': observed_otreg_strength,
             'future_edges': list(task['tau_edges']), 'observation_seconds': task['observation_seconds'],
             'prediction_seconds': task['prediction_seconds'], 'rtol': future_ode_rtol, 'atol': future_ode_atol})

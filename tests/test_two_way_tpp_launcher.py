@@ -72,6 +72,19 @@ class TwoWayTPPLauncherTests(unittest.TestCase):
             self.assertIn('future_to1800_tp86400_k16_v1.pkl', out.getvalue())
             self.assertIn('--future-bins 16', out.getvalue())
 
+    def test_retrieval_run_uses_the_requested_tpp_weight_and_cache(self):
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()) as out:
+            root = Path(folder)
+            data = self.cache(root, 'weibo', 1800)
+            center = data / 'center.json'
+            center.write_text('{}', encoding='utf-8')
+            with patch.object(launcher, 'ROOT', root):
+                launcher.main(['--dataset', 'weibo', '--observation', '1800', '--gpu', '3',
+                               '--tpp-beta', '0.13', '--retrieval-center-cache', str(center), '--dry-run'])
+            self.assertIn('--tpp-beta 0.13', out.getvalue())
+            self.assertIn('--retrieval-center-cache', out.getvalue())
+            self.assertIn('k7_two_way_tpp0p13_retrieval30_seed7_gpu3', out.getvalue())
+
     def test_gpu_selection_is_per_child_and_outputs_are_unique(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

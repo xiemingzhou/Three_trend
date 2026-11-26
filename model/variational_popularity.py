@@ -172,12 +172,19 @@ class VariationalPopularityHead(nn.Module):
 class VariationalPopularityModel(nn.Module):
     """Existing upper encoder with a posterior-trained scalar popularity head."""
     def __init__(self, encoder, future_bins, future_edges, observation_fraction,
-                 latent_hidden=64, heads=2, rtol=1e-5, atol=1e-7):
+                 latent_hidden=64, heads=2, rtol=1e-5, atol=1e-7, *, retrieval_center_enabled=False):
         super().__init__()
         self.encoder = encoder
         self.head = VariationalPopularityHead(
             future_bins, future_edges, observation_fraction,
             encoder.fusion.observed.out_features, latent_hidden, heads, rtol, atol)
+        self.retrieval_projection = None
+        if retrieval_center_enabled:
+            # Preserve the base model's RNG sequence for controlled ablations.
+            with torch.random.fork_rng(devices=[]):
+                self.retrieval_projection = nn.Linear(future_bins, self.head.condition_hidden)
+            nn.init.zeros_(self.retrieval_projection.weight)
+            nn.init.zeros_(self.retrieval_projection.bias)
 
     def encode_context(self, observed_inputs):
         forbidden = {'cascade_label_data', 'target_bins', 'targets', 'future_bin_counts',
@@ -185,9 +192,20 @@ class VariationalPopularityModel(nn.Module):
         if forbidden.intersection(observed_inputs):
             raise TypeError('Future labels are not prediction/encoder inputs')
         inputs = dict(observed_inputs)
+        center = inputs.pop('retrieval_center', None)
+        projection = self.retrieval_projection
+        if (projection is None) != (center is None):
+            raise ValueError('Retrieval center input must match the model configuration')
         inputs['cascade_label_data'] = None
         inputs.setdefault('cascade_id_data', None)
-        return self.encoder(**inputs)
+        encoded = self.encoder(**inputs)
+        if projection is not None:
+            condition = encoded['condition']
+            if (not torch.is_tensor(center) or center.shape != (len(condition), self.head.future_bins)
+                    or not torch.is_floating_point(center) or not torch.isfinite(center).all()):
+                raise ValueError('Expected finite floating-point retrieval center [B,K]')
+            encoded['condition'] = condition + projection(center.to(condition))
+        return encoded
 
     def forward(self, *, observed_curve, observed_valid, noise=None, **observed_inputs):
         encoded = self.encode_context(observed_inputs)
@@ -206,11 +224,12 @@ class VariationalPopularityModel(nn.Module):
 
 def build_variational_popularity_model(future_bins, future_edges, prediction_seconds, observation_seconds=10800,
                                        latent_hidden=64, heads=2, rtol=1e-5, atol=1e-7,
-                                       include_follower=True, **encoder_options):
+                                       include_follower=True, retrieval_center_enabled=False, **encoder_options):
     if (not all(math.isfinite(v) for v in (observation_seconds, prediction_seconds))
             or not 0 < observation_seconds < prediction_seconds):
         raise ValueError('Require explicit prediction deadline Tp > observation deadline To > 0')
     from .trends import build_upper_encoder
     encoder = build_upper_encoder(include_follower=include_follower, **encoder_options)
     return VariationalPopularityModel(encoder, future_bins, future_edges, observation_seconds / prediction_seconds,
-                                      latent_hidden, heads, rtol, atol)
+                                      latent_hidden, heads, rtol, atol,
+                                      retrieval_center_enabled=retrieval_center_enabled)

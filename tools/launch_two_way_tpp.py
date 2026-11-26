@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import pickle
@@ -21,12 +22,21 @@ def main(argv=None):
     parser.add_argument('--dataset', choices=('twitter', 'weibo', 'hashtag'), required=True)
     parser.add_argument('--observation', type=int, required=True, help='Observation cutoff in seconds')
     parser.add_argument('--future-bins', type=int, default=DEFAULT_FUTURE_BINS)
+    parser.add_argument('--tpp-beta', type=float, default=0.1)
+    parser.add_argument('--retrieval-center-cache', type=Path)
     parser.add_argument('--gpu', required=True, help='One physical GPU index or GPU UUID')
     parser.add_argument('--output-root', type=Path, default=ROOT / 'outputs')
     parser.add_argument('--dry-run', action='store_true', help='Check caches and print command without launching')
     args = parser.parse_args(argv)
     if args.future_bins < 1:
         parser.error('--future-bins must be positive')
+    if not math.isfinite(args.tpp_beta) or args.tpp_beta < 0:
+        parser.error('--tpp-beta must be finite and nonnegative')
+    retrieval_path = args.retrieval_center_cache
+    if retrieval_path is not None:
+        retrieval_path = retrieval_path.resolve()
+        if not retrieval_path.is_file():
+            parser.error('Missing retrieval center cache: ' + str(retrieval_path))
     gpu_is_index = args.gpu.isascii() and args.gpu.isdecimal()
     gpu_is_uuid = (args.gpu.startswith('GPU-') and len(args.gpu) > 4
                    and all(c.isascii() and (c.isalnum() or c == '-') for c in args.gpu))
@@ -49,10 +59,15 @@ def main(argv=None):
         parser.error('Image mode differs from this dataset experiment')
 
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-    run = args.output_root.resolve() / f'{graph_data}_k{args.future_bins}_two_way_tpp0p1_seed7_gpu{args.gpu}_{stamp}'
+    beta = str(args.tpp_beta).replace('.', 'p')
+    retrieval = '_retrieval30' if retrieval_path is not None else ''
+    run = args.output_root.resolve() / (
+        f'{graph_data}_k{args.future_bins}_two_way_tpp{beta}{retrieval}_seed7_gpu{args.gpu}_{stamp}')
     command = [sys.executable, '-B', '-u', str(ROOT / 'tools/train_trends.py'),
                *train_arguments(graph_data, data, run, args.observation, prediction, future_bins=args.future_bins),
-               '--fusion', 'observed-follower', '--tpp-beta', '0.1']
+               '--fusion', 'observed-follower', '--tpp-beta', str(args.tpp_beta)]
+    if retrieval_path is not None:
+        command.extend(['--retrieval-center-cache', str(retrieval_path)])
     environment = os.environ.copy()
     environment.update(CUDA_VISIBLE_DEVICES=args.gpu, PYTHONDONTWRITEBYTECODE='1')
     print(f'CUDA_VISIBLE_DEVICES={args.gpu} {shlex.join(command)}', flush=True)
