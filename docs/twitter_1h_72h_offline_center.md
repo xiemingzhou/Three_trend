@@ -1,0 +1,84 @@
+# Twitter A 1h→72h 离线 Top-30 center 实验
+
+检索组从 `35f1978` 的两路＋TPP 代码开始。首轮 K=7，训练 seed 7，TPP 权重 0.13。使用验证集单次先验 `log2` MSLE 选 best，与同窗口、同配方的历史两路＋TPP 0.13 结果对比。
+
+158 上已有的三份 `{train,val,test}_t3600_center7_top30_maxseq100.pkl` 分别含 17,248、3,696、3,695 行。导入命令从同批 `{train,val,test}_3600.pkl` 按行提取查询 ID，把固定向量装入一个 JSON，并记录来源文件及标签、全局映射指纹。训练按原始 ID 取向量。先由 ConCat 和粉丝 TCN 的两路门控得到 `c`，再用零初始化的可训练 `Linear(K, 64)` 加上检索信息。训练和先验预测都使用增强后的条件。
+
+## 158 拉取和一次性导入
+
+登录 158。在 Bash 执行。代码、导入输出和训练日志放在新的项目目录里，原数据通过软链接读取。
+
+```bash
+OFFLINE_PROJECTS=/mnt/network_data/personal_space/xiemingzhou/projects
+OFFLINE_CODE="$OFFLINE_PROJECTS/Three_trend_two_way_tpp_offline_center"
+OFFLINE_BRANCH=feat/two-way-tpp-offline-center
+TRAIN_PY=/mnt/network_data/personal_space/xiemingzhou/envs/xmz_concat/bin/python
+GRAPH=twitter_A_images_o3600_p259200
+CENTER_SRC="/mnt/network_data/personal_workspace/xiaoweixi/Three_trend/$GRAPH"
+GRAPH_SRC="$OFFLINE_PROJECTS/Three_trend_2/data/$GRAPH"
+DATA="data/$GRAPH"
+TARGET="$DATA/future_to3600_tp259200_k7_v1.pkl"
+GLOBAL="$DATA/global_3600.pkl"
+FOLLOWER="$DATA/follower_to3600_l6_v1.pkl"
+CENTER="outputs/retrieval_centers/${GRAPH}_k7_top30_id_v1.json"
+
+if [[ ! -e "$OFFLINE_CODE" ]]; then
+  git clone --branch "$OFFLINE_BRANCH" --single-branch \
+    https://github.com/xiemingzhou/Three_trend.git "$OFFLINE_CODE"
+fi
+
+cd "$OFFLINE_CODE" &&
+git switch "$OFFLINE_BRANCH" &&
+git pull --ff-only origin "$OFFLINE_BRANCH" &&
+mkdir -p data outputs/retrieval_centers &&
+{ [[ -e "$DATA" || -L "$DATA" ]] || ln -sT "$GRAPH_SRC" "$DATA"; } &&
+[[ "$DATA" -ef "$GRAPH_SRC" ]] &&
+"$TRAIN_PY" -B tools/import_retrieval_center.py \
+  --source-dir "$CENTER_SRC" --global-cache "$GLOBAL" \
+  --target-cache "$TARGET" --output "$CENTER"
+```
+
+导入成功时输出 `future_bins=7`，三个 split 的行数分别应为 `17248`、`3696` 和 `3695`。已有同一份 JSON 时可复用。新产物使用新的输出文件名。
+
+## 验收和启动
+
+CPU 合成验收覆盖 ID 对齐、检查点指纹、K=16 投影、梯度、正式训练、单次先验评估和续训。
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+  "$TRAIN_PY" -B -m unittest discover -s tests -p test_offline_retrieval_center.py -v
+```
+
+确认 `nvidia-smi` 中空闲的物理 GPU，将下方的 `GPU=3` 改为实际编号。从头训练，独立输出目录中会保存 `best.pth`、`last.pth` 和 `report.json`。
+
+```bash
+nvidia-smi
+GPU=3
+RUN="outputs/${GRAPH}_k7_two_way_tpp0p13_offline_top30_seed7_gpu${GPU}_$(date +%Y%m%d_%H%M%S)"
+COMMON=(--graph-data "$GRAPH" --global-cache "$GLOBAL" --follower-cache "$FOLLOWER"
+        --target-cache "$TARGET" --future-bins 7 --retrieval-center-cache "$CENTER"
+        --batch-size 64 --device cuda:0 --log-every 25)
+TRAIN=(--route variational --fusion observed-follower --tpp-beta 0.13 --seed 7
+       --max-seq 100 --patience 10 --lr 0.001 --weight-decay 0.000001 --clip-norm 5
+       --kl-beta 0.4 --mse-beta 0.5 --attribute-graph-direction bidirectional
+       --observed-otreg-strength 0.1 --future-ode-rtol 1e-5 --future-ode-atol 1e-7)
+
+nohup env CUDA_VISIBLE_DEVICES="$GPU" "$TRAIN_PY" -B -u tools/train_trends.py \
+  "${COMMON[@]}" "${TRAIN[@]}" --epochs 50 --output "$RUN" \
+  > "$RUN.log" 2>&1 < /dev/null &
+printf 'PID=%s\nRUN=%s\nLOG=%s\n' "$!" "$RUN" "$RUN.log"
+```
+
+训练结束后，独立先验评估复算 best 对应的验证分数。如遇中断，可以用该运行的 `last.pth` 和原缓存续训。续训的 `--epochs` 是目标总轮数，需大于已完成轮数。
+
+```bash
+CUDA_VISIBLE_DEVICES="$GPU" "$TRAIN_PY" -B -u tools/compare_prior_inference.py \
+  "${COMMON[@]}" --checkpoint "$RUN/best.pth" --split valid --strategy fixed_single \
+  --output "${RUN}_prior"
+
+# 训练中断且 last.pth 已写入时执行
+CUDA_VISIBLE_DEVICES="$GPU" "$TRAIN_PY" -B -u tools/train_trends.py \
+  "${COMMON[@]}" "${TRAIN[@]}" --resume "$RUN/last.pth" --epochs 50
+```
+
+比较时读取历史同配方运行和本轮的 `report.json`，对照 `best_validation_pop` 与 `test.pop`。首轮代码使用现有裸矩阵与观测 PKL，后续交付格式以实际文件为准。

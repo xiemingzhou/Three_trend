@@ -30,21 +30,23 @@ def build_model(route, task, device, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
                 future_ode_atol=DEFAULT_FUTURE_ODE_ATOL,
                 attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                 observed_otreg_strength=DEFAULT_OBSERVED_OTREG_STRENGTH,
-                fusion=DEFAULT_FUSION):
+                fusion=DEFAULT_FUSION, retrieval_center_enabled=False):
     return build_variational_popularity_model(**model_config(route, task,
         future_ode_rtol=future_ode_rtol, future_ode_atol=future_ode_atol,
         attribute_graph_direction=attribute_graph_direction,
-        observed_otreg_strength=observed_otreg_strength, fusion=fusion)).to(device)
+        observed_otreg_strength=observed_otreg_strength, fusion=fusion,
+        retrieval_center_enabled=retrieval_center_enabled)).to(device)
 
 
-def dataset(args, task, split):
+def dataset(args, task, split, *, retrieval_centers=None):
     observed = FollowerCascadeData(SimpleNamespace(data=args.graph_data), args.follower_cache,
                                   args.global_cache, split=split,
                                   observation_time=f'{task["observation_seconds"]:g}', seq_len=args.max_seq)
     if (getattr(args, 'image_mode', None) == 'disabled'
             and any(mask.any().item() for mask in observed.base.mask_image_data)):
         raise ValueError('Disabled-image run contains active image slots in graph cache')
-    result = FutureTargetData(observed, args.target_cache, expected_config=task)
+    centers = None if retrieval_centers is None else retrieval_centers[split]
+    result = FutureTargetData(observed, args.target_cache, expected_config=task, centers=centers)
     if not len(result):
         raise ValueError(f'Empty {split} dataset')
     return result
@@ -71,6 +73,8 @@ def prepare_inputs(batch, route, device):
                   **{k: batch[k].to(device) for k in ('fans_x', 'fans_valid', 'fans_observed')})
     curve, valid = collate_observed_curves(batch['follower_rows'], batch['target_config']['observation_seconds'], device=device)
     inputs.update(observed_curve=curve, observed_valid=valid)
+    if 'retrieval_center' in batch:
+        inputs['retrieval_center'] = batch['retrieval_center'].to(device)
     return inputs
 
 
@@ -82,6 +86,7 @@ def initialize_on_training(model, route, ds, device):
     inputs = prepare_inputs(batch, route, device)
     inputs.pop('observed_curve', None)
     inputs.pop('observed_valid', None)
+    inputs.pop('retrieval_center', None)
     with torch.no_grad():
         model.encoder(**inputs, cascade_label_data=None)
     model.train(mode)
@@ -205,7 +210,8 @@ def checkpoint_payload(model, optimizer, route, task, source, weights, generator
             'model_config': model_config(route, task, future_ode_rtol=model.head.rtol,
                                          future_ode_atol=model.head.atol,
                                          attribute_graph_direction=graph_direction,
-                                         observed_otreg_strength=strength, fusion=fusion),
+                                         observed_otreg_strength=strength, fusion=fusion,
+                                         retrieval_center_enabled=model.retrieval_projection is not None),
             'task_config': task, 'source': source,
             'objective_weights': weights.to_dict(), 'state_dict': model.state_dict(),
             'optimizer_state_dict': optimizer.state_dict(), 'device': str(device),

@@ -1,0 +1,227 @@
+"""Check the offline center import and the normal train/evaluate/resume path."""
+from contextlib import redirect_stdout
+import importlib.util
+import io
+import json
+from pathlib import Path
+import pickle
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from data_processing.future_labels import file_source, make_config, prepare_records
+from data_processing.retrieval_center import SCHEMA, SPLITS, TOP_K, check_checkpoint_center, load_retrieval_centers
+from tools.import_retrieval_center import SPLIT_FILES, bind_center_rows, import_centers, write_output
+from training.config import normalize_model_config
+
+
+ROOT = Path(__file__).resolve().parents[1]
+HAS_NEURAL = all(importlib.util.find_spec(name) is not None
+                 for name in ('numpy', 'torch', 'torchdiffeq', 'torch_geometric'))
+
+
+def dump(path, value):
+    path.write_bytes(pickle.dumps(value, protocol=4))
+
+
+class OfflineCenterTests(unittest.TestCase):
+    def test_binds_observation_order_to_exact_ids(self):
+        first, second = '1234567890123456780', '1234567890123456781'
+        label = {'observed_reposts': 0, 'future_increment': 2}
+        index = {first: label, second: label}
+        rows = [{'cascade_id': int(second), 'events': [{}], 'label': 2},
+                {'cascade_id': first, 'events': [{}], 'label': 2}]
+        first_vec, second_vec = [1.] * 7, [2.] * 7
+        ids = {first, second}
+        self.assertEqual(bind_center_rows('train', rows, [second_vec, first_vec], ids, index),
+                         {first: first_vec, second: second_vec})
+        with self.assertRaisesRegex(ValueError, 'row counts'):
+            bind_center_rows('train', rows, [first_vec], ids, index)
+        for invalid in ([rows[0], rows[0]], [rows[0], {**rows[1], 'cascade_id': 'other'}]):
+            with self.assertRaisesRegex(ValueError, 'query IDs'):
+                bind_center_rows('train', invalid, [first_vec, second_vec], ids, index)
+        with self.assertRaisesRegex(ValueError, 'future total'):
+            bind_center_rows('train', [rows[0], {**rows[1], 'label': 3}], [first_vec, second_vec], ids, index)
+
+    def test_cache_task_fingerprint_width_and_checkpoint(self):
+        task = make_config(3600, 259200, 16)
+        identity = {'raw_sha256': 'raw', 'raw_bytes': 1, 'global': {'sha256': 'g'}, 'target': {'sha256': 't'}}
+        payload = {'schema': SCHEMA, 'task_config': task, 'top_k': TOP_K, 'data_identity': identity,
+                   'splits': {split: {split: [1.] * 16} for split in SPLITS}}
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / 'center.json'
+            write_output(cache, payload)
+            with self.assertRaises(FileExistsError):
+                write_output(cache, payload)
+            vectors, fingerprint = load_retrieval_centers(cache, task, identity)
+            self.assertEqual(vectors['train']['train'], [1.] * 16)
+            self.assertEqual(fingerprint['sha256'], file_source(cache)['sha256'])
+            with self.assertRaisesRegex(ValueError, 'task configuration'):
+                load_retrieval_centers(cache, make_config(10800, 259200, 16), identity)
+            with self.assertRaisesRegex(ValueError, 'fingerprints'):
+                load_retrieval_centers(cache, task, {**identity, 'raw_bytes': 5})
+            missing_train = {split: payload['splits'][split] for split in ('valid', 'test')}
+            cache.write_text(json.dumps({**payload, 'splits': missing_train}), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'requires train, valid and test'):
+                load_retrieval_centers(cache, task, identity)
+            for invalid in ([1.] * 7, [float('nan')] * 16):
+                payload['splits']['train']['train'] = invalid
+                cache.write_text(json.dumps(payload), encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'Invalid retrieval center'):
+                    load_retrieval_centers(cache, task, identity)
+        actual = {'retrieval_center': fingerprint}
+        config = {'retrieval_center_enabled': True}
+        check_checkpoint_center(config, actual, actual)
+        with self.assertRaisesRegex(ValueError, 'retrieval setting'):
+            check_checkpoint_center(config, actual, {})
+        with self.assertRaisesRegex(ValueError, 'fingerprint'):
+            check_checkpoint_center(config, actual, {'retrieval_center': {}})
+        legacy = normalize_model_config({'fusion': 'observed-follower'})
+        check_checkpoint_center(legacy, {}, {})
+        with self.assertRaisesRegex(ValueError, 'retrieval setting'):
+            check_checkpoint_center(legacy, {}, actual)
+
+
+@unittest.skipUnless(HAS_NEURAL, 'requires NumPy, PyTorch, PyG and torchdiffeq')
+class OfflineCenterModelTests(unittest.TestCase):
+    def test_zero_initialization_and_prior_label_independence(self):
+        import torch
+        from model.variational_popularity import VariationalPopularityModel
+        from training.engine import prepare_inputs
+
+        class Encoder(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.fusion = torch.nn.Module()
+                self.fusion.observed = torch.nn.Linear(4, 64)
+
+            def forward(self, features, cascade_label_data, cascade_id_data, **observed):
+                if 'retrieval_center' in observed:
+                    raise AssertionError('Center must be consumed by the model after the encoder')
+                return {'condition': self.fusion.observed(features)}
+
+        task = make_config(3600, 259200, 16)
+        models, rng_states = [], []
+        for enabled in (False, True):
+            torch.manual_seed(7)
+            model = VariationalPopularityModel(Encoder(), 16, task['tau_edges'], 1 / 72,
+                                               latent_hidden=4, retrieval_center_enabled=enabled)
+            model.head.record_finite_decreases = True
+            models.append(model.eval())  # Disable curve dropout while preserving autograd.
+            rng_states.append(torch.get_rng_state())
+        plain, retrieval = models
+        torch.testing.assert_close(*rng_states, rtol=0, atol=0)
+        batch = {'model_inputs': {'features': torch.ones(2, 4)}, 'target_config': task,
+                 'fans_x': torch.zeros(2, 6, 3), 'fans_valid': torch.ones(2, 6, dtype=torch.bool),
+                 'fans_observed': torch.zeros(2, dtype=torch.bool),
+                 'follower_rows': [{'observed_positions_seconds': [(0, 0.)]}] * 2,
+                 'targets': {'future_increment': torch.ones(2)}}
+        device, noise = torch.device('cpu'), torch.zeros(2, 4)
+        baseline = plain.predict(**prepare_inputs(batch, 'variational', device), noise=noise)
+        batch['retrieval_center'] = torch.ones(2, 16)
+        inputs = prepare_inputs(batch, 'variational', device)
+        initial = retrieval.predict(**inputs, noise=noise)
+        for key in ('condition', 'prior_mu', 'popularity', 'log_cumulative'):
+            torch.testing.assert_close(baseline[key], initial[key], rtol=0, atol=0)
+        self.assertEqual(initial['log_cumulative'].shape, (2, 17))
+        optimizer = torch.optim.SGD(retrieval.retrieval_projection.parameters(), lr=.05)
+        (initial['prior_mu'].sum() + initial['popularity'].sum()).backward()
+        self.assertGreater(retrieval.retrieval_projection.weight.grad.abs().sum().item(), 0)
+        optimizer.step()
+        with torch.no_grad():
+            updated = retrieval.predict(**inputs, noise=noise)
+            batch['targets']['future_increment'].fill_(1000.)
+            repeated = retrieval.predict(**prepare_inputs(batch, 'variational', device), noise=noise)
+        for key in ('prior_mu', 'popularity'):
+            self.assertFalse(torch.equal(initial[key], updated[key]))
+            torch.testing.assert_close(updated[key], repeated[key], rtol=0, atol=0)
+
+    def test_import_and_formal_cpu_train_eval_resume(self):
+        import numpy as np
+        import torch
+        from torch_geometric.data import Data
+        from data_processing.follower_bins import prepare_records as prepare_followers
+        from tools import compare_prior_inference, train_trends
+        from training.engine import dataset
+
+        def run(entry, args):
+            with patch.object(sys, 'argv', [entry.__file__, *map(str, args)]), redirect_stdout(io.StringIO()):
+                entry.main()
+
+        (ROOT / 'data').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'data', prefix='offline_center_smoke_') as folder:
+            data = Path(folder)
+            raw_path, global_path, follower_path, target_path = (data / name for name in
+                ('datasets.pkl', 'global_3600.pkl', 'follower_to3600_l6_v1.pkl', 'future_to3600_tp259200_k16_v1.pkl'))
+            ids = {'train': ['1', '2', '3', '4'], 'valid': ['5', '6'], 'test': ['7', '8']}
+            raw = ({cid: [[cid, 'u', '', 'root', [], []],
+                          [cid, 'u', cid + 'a', 'u', 500, 'post', [], []],
+                          [cid, 'u', cid + 'b', 'u', 7200, 'post', [], []]]
+                    for split in SPLITS for cid in ids[split]}, {'u': 0}, {'u': [0, 10, 1]})
+            dump(raw_path, raw)
+            source = file_source(raw_path)
+            followers = prepare_followers(raw, 3600, user_schema='weibo')
+            followers['source'] = source
+            dump(follower_path, followers)
+            dump(target_path, prepare_records(raw[0], source, 3600, 259200, 16))
+            dump(global_path, ([], {}, {cid: [int(cid), 1, split] for split in SPLITS for cid in ids[split]}, 1))
+            for split, stem in SPLIT_FILES.items():
+                reverse = list(reversed(ids[split]))
+                dump(data / f'{stem}_3600.pkl',
+                     [{'cascade_id': cid, 'events': raw[0][cid][:2], 'label': 1} for cid in reverse])
+                vectors = np.array([[float(cid)] * 16 for cid in reverse], dtype=np.float64)
+                dump(data / f'{stem}_t3600_center16_top30_maxseq100.pkl', vectors)
+                parts = [[] for _ in range(9)] + [1, 1, []]
+                for cid in ids[split]:
+                    offsets = [[0.] * 40, [float(cid) / 100.] * 40]
+                    parts[0].append(offsets)
+                    parts[1].append(offsets)
+                    parts[2].append(Data(edge_index=torch.tensor([[0], [1]], dtype=torch.long)))
+                    parts[3].append([0., 500. / 3600])
+                    parts[4].append([[0, 10, 1, 0]] * 2)
+                    parts[5].append([[[0.] * 768]] * 2)
+                    parts[6].append([[[[0.] * 512]]] * 2)
+                    parts[7].append(int(cid))
+                    parts[8].append(1)
+                    parts[11].append([[0], [0]])
+                dump(data / f'{split}_t3600_s100.pkl', tuple(parts))
+
+            payload = import_centers(data, target_path, global_path)
+            center_path = data / 'center.json'
+            write_output(center_path, payload)
+            task = payload['task_config']
+            args = SimpleNamespace(graph_data=data.name, follower_cache=follower_path, global_cache=global_path,
+                                   target_cache=target_path, max_seq=100)
+            ds = dataset(args, task, 'valid', retrieval_centers=payload['splits'])
+            self.assertEqual(ds[0][3], [5.] * 16)  # Model cache order is reversed relative to the imported files.
+            self.assertEqual(ds[1][3], [6.] * 16)
+
+            base = ['--graph-data', data.name, '--follower-cache', follower_path, '--global-cache', global_path,
+                    '--target-cache', target_path, '--future-bins', 16, '--batch-size', 2, '--device', 'cpu',
+                    '--log-every', 0]
+            live = [*base, '--retrieval-center-cache', center_path]
+            train_flags = ['--fusion', 'observed-follower', '--tpp-beta', '.13']
+            active = data / 'run'
+            run(train_trends, [*live, *train_flags, '--epochs', 1, '--output', active])
+            best = torch.load(active / 'best.pth', map_location='cpu', weights_only=True)
+            self.assertTrue(best['model_config']['retrieval_center_enabled'])
+            self.assertGreater(best['state_dict']['retrieval_projection.weight'].abs().sum().item(), 0)
+            prior = ['--strategy', 'fixed_single', '--checkpoint', active / 'best.pth']
+            run(compare_prior_inference, [*live, *prior, '--output', data / 'evaluation'])
+            run(train_trends, [*live, *train_flags, '--resume', active / 'last.pth', '--epochs', 2])
+            report = json.loads((active / 'report.json').read_text(encoding='utf-8'))
+            self.assertEqual(report['completed_epochs'], 2)
+            self.assertEqual(report['test']['cascades'], 2)
+            with self.assertRaisesRegex(ValueError, 'Checkpoint retrieval setting'):
+                run(compare_prior_inference, [*base, *prior, '--output', data / 'missing'])
+            changed = data / 'changed.json'
+            changed.write_bytes(center_path.read_bytes() + b' ')
+            with self.assertRaisesRegex(ValueError, 'Checkpoint retrieval center fingerprint'):
+                run(compare_prior_inference, [*base, *prior, '--retrieval-center-cache', changed,
+                                               '--output', data / 'changed'])
+
+
+if __name__ == '__main__':
+    unittest.main()
