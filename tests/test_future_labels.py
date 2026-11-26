@@ -3,7 +3,7 @@ import copy
 import unittest
 
 from data_processing.future_labels import (aggregate_cascade, prepare_records, make_config,
-                                            FutureLabelIndex, audit_global_mapping)
+                                            FutureLabelIndex, audit_global_mapping, check_future_bins)
 from tools.validate_future_labels import independent_recount
 
 
@@ -25,6 +25,19 @@ class FutureLabelTests(unittest.TestCase):
         self.assertEqual(config['future_bins'], 7)
         self.assertEqual(config['boundaries_seconds'], [10800, 21600, 32400, 43200, 54000, 64800, 75600, 86400])
         self.assertEqual(config['tau_edges'], [i / 7 for i in range(1, 8)])
+
+    def test_sixteen_bins_preserve_total_and_validate_requested_k(self):
+        times = [3600, 3601, 19575, 19576, 259200, 259201]
+        original = payload(times, observation_seconds=3600, prediction_seconds=259200)
+        changed = payload(times, observation_seconds=3600, prediction_seconds=259200, future_bins=16)
+        index = FutureLabelIndex(changed)
+        self.assertEqual(index['c']['future_increment'], original['records']['c']['future_increment'])
+        self.assertEqual(index['c']['future_bin_counts'], [2, 1] + [0] * 13 + [1])
+        for expected in (None, 16):
+            check_future_bins(index.config, expected)
+        for invalid in (0, 7):
+            with self.assertRaisesRegex(ValueError, 'target cache K=16'):
+                check_future_bins(index.config, invalid)
 
     def test_every_boundary_and_adjacent_times(self):
         times = [0, 10799, 10800, 10800.001, 21600, 21600.001, 32400, 32400.001,

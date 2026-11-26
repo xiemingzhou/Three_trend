@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 from .follower_bins import precise_id, prepare_records as prepare_followers, signed_decimal_id
-from .future_labels import file_source, make_config, prepare_records as prepare_targets
+from .future_labels import DEFAULT_FUTURE_BINS, file_source, make_config, prepare_records as prepare_targets
 
 ROOT = Path(__file__).resolve().parents[1]
 WEIBO_DEDUPLICATION_POLICY = 'keep_last_position_v1'
@@ -60,9 +60,9 @@ def graph_user_key(uid, selected, path):
     return int(uid)  # Preserve the original Twitter graph-key convention.
 
 
-def task_config(config, observation, prediction):
+def task_config(config, observation, prediction, future_bins=DEFAULT_FUTURE_BINS):
     require([observation, prediction] in config['settings'], 'Unsupported dataset time setting')
-    return make_config(observation, prediction, 7)
+    return make_config(observation, prediction, future_bins)
 
 
 def frozen_raw_identity(config):
@@ -239,12 +239,12 @@ def validate_raw_structure(raw, config):
             'maximum_recorded_relative_seconds': maximum_time}
 
 
-def audit_raw(raw, source, config):
+def audit_raw(raw, source, config, future_bins=DEFAULT_FUTURE_BINS):
     structure = validate_raw_structure(raw, config)
     splits = frozen_splits(raw[0])
     settings = {}
     for observation, prediction in config['settings']:
-        targets = prepare_targets(raw[0], source, observation, prediction, 7)
+        targets = prepare_targets(raw[0], source, observation, prediction, future_bins)
         followers = prepare_followers(raw, observation, 6, user_schema=config['user_schema'])
         settings[f'o{observation}_p{prediction}'] = {
             'task_config': targets['config'], 'target_summary': targets['summary'],
@@ -258,10 +258,10 @@ def audit_raw(raw, source, config):
             'collection_coverage': 'Only supplied records are known; complete collection through Tp is not inferred'}
 
 
-def cache_names(observation, prediction):
+def cache_names(observation, prediction, future_bins=DEFAULT_FUTURE_BINS):
     return {'global': f'global_{observation}.pkl',
             'follower': f'follower_to{observation}_l6_v1.pkl',
-            'target': f'future_to{observation}_tp{prediction}_k7_v1.pkl',
+            'target': f'future_to{observation}_tp{prediction}_k{future_bins}_v1.pkl',
             'image_preprocessing': 'image_preprocessing.json',
             **{'graph_' + s: f'{s}_t{observation}_s100.pkl' for s in ('train', 'valid', 'test')}}
 
@@ -306,11 +306,12 @@ def verify_graph(parts, split, frozen, index, followers, observation, image_mode
     return {'cascades': len(ids), 'id_label_time_alignment': True, 'image_mode': image_mode}
 
 
-def train_arguments(graph_data, data_dir, output, observation, prediction, device='cuda:0'):
-    names = cache_names(observation, prediction)
+def train_arguments(graph_data, data_dir, output, observation, prediction, device='cuda:0', *,
+                    future_bins=DEFAULT_FUTURE_BINS):
+    names = cache_names(observation, prediction, future_bins)
     args = ['--graph-data', graph_data, '--global-cache', str(data_dir / names['global']),
             '--follower-cache', str(data_dir / names['follower']),
-            '--target-cache', str(data_dir / names['target']), '--output', str(output), '--device', device]
+            '--target-cache', str(data_dir / names['target']), '--output', str(output), '--device', device, '--future-bins', str(future_bins)]
     for key, value in TRAIN_OPTIONS.items():
         args.extend(['--' + key, str(value)])
     return args

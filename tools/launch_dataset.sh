@@ -4,6 +4,10 @@ set -euo pipefail
 ACTION=${1:?Usage: launch_dataset.sh inspect|prepare|validate|train|summarize twitter|weibo|hashtag [observation_seconds]}
 DATASET=${2:?Missing dataset}
 OBSERVATION=${3:-}
+TT_FUTURE_BINS=${TT_FUTURE_BINS:-7}
+[[ "$TT_FUTURE_BINS" =~ ^[1-9][0-9]*$ ]] || { echo "TT_FUTURE_BINS must be positive" >&2; exit 2; }
+CACHE_SUFFIX=""
+if [[ "$TT_FUTURE_BINS" != 7 ]]; then CACHE_SUFFIX="_k$TT_FUTURE_BINS"; fi
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 case "$ACTION" in inspect|prepare|validate|train|summarize) ;; *) echo 'Unknown action' >&2; exit 1 ;; esac
@@ -15,13 +19,13 @@ case "$DATASET" in twitter|weibo|hashtag) ;; *) echo 'Unknown dataset' >&2; exit
 if [[ "$ACTION" != inspect ]]; then
   : "${OBSERVATION:?Missing observation seconds}"
   : "${TT_PREDICTION:?Set prediction cutoff in seconds}"
-  : "${TT_CACHE:=$ROOT/data/${DATASET}_o${OBSERVATION}_p${TT_PREDICTION}}"
+  : "${TT_CACHE:=$ROOT/data/${DATASET}_o${OBSERVATION}_p${TT_PREDICTION}${CACHE_SUFFIX}}"
   [[ "$TT_CACHE" = /* ]] || { echo 'TT_CACHE must be absolute' >&2; exit 1; }
 fi
 mkdir -p "$TT_OUTPUT_BASE"
-RUN="$TT_OUTPUT_BASE/${DATASET}_o${OBSERVATION:-all}_p${TT_PREDICTION:-all}_${ACTION}_seed7_$(date +%Y%m%d_%H%M%S)_$$"
+RUN="$TT_OUTPUT_BASE/${DATASET}_o${OBSERVATION:-all}_p${TT_PREDICTION:-all}${CACHE_SUFFIX}_${ACTION}_seed7_$(date +%Y%m%d_%H%M%S)_$$"
 [[ ! -e "$RUN" && ! -e "$RUN.log" && ! -e "$RUN.pid" ]] || { echo 'Output exists' >&2; exit 1; }
-COMMAND=("$PYTHON_BIN" -B -u tools/prepare_dataset.py "$ACTION" --dataset "$DATASET" --output "$RUN")
+COMMAND=("$PYTHON_BIN" -B -u tools/prepare_dataset.py "$ACTION" --dataset "$DATASET" --future-bins "$TT_FUTURE_BINS" --output "$RUN")
 if [[ "$ACTION" != inspect ]]; then
   COMMAND+=(--observation "$OBSERVATION" --prediction "$TT_PREDICTION" --output-data "$TT_CACHE")
 fi

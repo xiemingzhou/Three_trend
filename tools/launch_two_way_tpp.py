@@ -12,7 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from data_processing.dataset_protocol import cache_names, dataset_config, task_config, train_arguments
-from data_processing.future_labels import FutureLabelIndex
+from data_processing.future_labels import DEFAULT_FUTURE_BINS, FutureLabelIndex
 from data_processing.image_preprocessing import read_image_preprocessing
 
 
@@ -20,10 +20,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dataset', choices=('twitter', 'weibo', 'hashtag'), required=True)
     parser.add_argument('--observation', type=int, required=True, help='Observation cutoff in seconds')
+    parser.add_argument('--future-bins', type=int, default=DEFAULT_FUTURE_BINS)
     parser.add_argument('--gpu', required=True, help='One physical GPU index or GPU UUID')
     parser.add_argument('--output-root', type=Path, default=ROOT / 'outputs')
     parser.add_argument('--dry-run', action='store_true', help='Check caches and print command without launching')
     args = parser.parse_args(argv)
+    if args.future_bins < 1:
+        parser.error('--future-bins must be positive')
     gpu_is_index = args.gpu.isascii() and args.gpu.isdecimal()
     gpu_is_uuid = (args.gpu.startswith('GPU-') and len(args.gpu) > 4
                    and all(c.isascii() and (c.isalnum() or c == '-') for c in args.gpu))
@@ -31,24 +34,24 @@ def main(argv=None):
         parser.error('Select one physical GPU index or GPU UUID')
     config = dataset_config(args.dataset)
     prediction = 259200 if args.dataset == 'twitter' else config['settings'][0][1]
-    task = task_config(config, args.observation, prediction)
+    task = task_config(config, args.observation, prediction, args.future_bins)
     graph_prefix = 'twitter_A_images' if args.dataset == 'twitter' else args.dataset
     graph_data = f'{graph_prefix}_o{args.observation}_p{prediction}'
     data = ROOT / 'data' / graph_data
-    names = cache_names(args.observation, prediction)
+    names = cache_names(args.observation, prediction, args.future_bins)
     missing = [str(data / name) for name in names.values() if not (data / name).is_file()]
     if missing:
         parser.error('Missing cache files:\n' + '\n'.join(missing))
     with (data / names['target']).open('rb') as handle:
         index = FutureLabelIndex(pickle.load(handle), expected_config=task)
     image_record = read_image_preprocessing(data, index.source, task, max_seq=100)
-    if image_record['image_mode'] != config['image_mode']:
+    if image_record is None or image_record['image_mode'] != config['image_mode']:
         parser.error('Image mode differs from this dataset experiment')
 
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-    run = args.output_root.resolve() / f'{graph_data}_k7_two_way_tpp0p1_seed7_gpu{args.gpu}_{stamp}'
+    run = args.output_root.resolve() / f'{graph_data}_k{args.future_bins}_two_way_tpp0p1_seed7_gpu{args.gpu}_{stamp}'
     command = [sys.executable, '-B', '-u', str(ROOT / 'tools/train_trends.py'),
-               *train_arguments(graph_data, data, run, args.observation, prediction),
+               *train_arguments(graph_data, data, run, args.observation, prediction, future_bins=args.future_bins),
                '--fusion', 'observed-follower', '--tpp-beta', '0.1']
     environment = os.environ.copy()
     environment.update(CUDA_VISIBLE_DEVICES=args.gpu, PYTHONDONTWRITEBYTECODE='1')

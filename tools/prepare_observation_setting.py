@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from data_processing.follower_bins import prepare_records as prepare_followers, precise_id
-from data_processing.future_labels import (prepare_records as prepare_targets, file_source,
+from data_processing.future_labels import (DEFAULT_FUTURE_BINS, prepare_records as prepare_targets, file_source,
                                             FutureLabelIndex, audit_global_mapping)
 from data_processing.image_preprocessing import (read_image_preprocessing,
                                                  start_image_preprocessing, finish_image_preprocessing)
@@ -93,6 +93,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--observation', type=int, choices=(3600, 10800), required=True)
     parser.add_argument('--prediction', type=int, default=259200)
+    parser.add_argument('--future-bins', type=int, default=DEFAULT_FUTURE_BINS)
     parser.add_argument('--reference-data', type=Path, default=Path('data/twitter_A_images'))
     parser.add_argument('--output-data', type=Path, required=True)
     args = parser.parse_args()
@@ -124,7 +125,7 @@ def main():
     raw = load(raw_path)
     verify_seed_zero(raw[0], reference_map)
     print('Frozen split verified; building full-record 72h future labels', flush=True)
-    target = prepare_targets(raw[0], source, args.observation, args.prediction, 7)
+    target = prepare_targets(raw[0], source, args.observation, args.prediction, args.future_bins)
     index = FutureLabelIndex(target)
     if set(index.records) != set(mapping_identity(reference_map)):
         raise ValueError('Raw/reference cascade sets differ')
@@ -152,7 +153,7 @@ def main():
                 'coverage': target['coverage']}
     report_path = output / 'time_setting_preparation.json'
     report_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
-    target_path = output / f'future_to{args.observation}_tp{args.prediction}_k7_v1.pkl'
+    target_path = output / f'future_to{args.observation}_tp{args.prediction}_k{args.future_bins}_v1.pkl'
     dump(target_path, target)
     dump(output / f'follower_to{args.observation}_l6_v1.pkl', followers)
     del followers

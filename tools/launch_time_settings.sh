@@ -9,8 +9,13 @@ case "$TT_ACTION" in prepare|train|_prepare_worker|_train_worker) ;;
   *) echo '用法：bash tools/launch_time_settings.sh prepare|train 3600|10800' >&2; exit 2 ;;
 esac
 TT_DATA="twitter_A_images_o${TT_TO}_p259200"
+TT_FUTURE_BINS="${TT_FUTURE_BINS:-7}"
+[[ "$TT_FUTURE_BINS" =~ ^[1-9][0-9]*$ ]] || { echo "TT_FUTURE_BINS must be positive" >&2; exit 2; }
+TT_K_SUFFIX=""
+if [[ "$TT_FUTURE_BINS" != 7 ]]; then TT_K_SUFFIX="_k$TT_FUTURE_BINS"; fi
+TT_DATA+="$TT_K_SUFFIX"
 TT_DIR="data/${TT_DATA}"
-TT_TARGET="${TT_DIR}/future_to${TT_TO}_tp259200_k7_v1.pkl"
+TT_TARGET="${TT_DIR}/future_to${TT_TO}_tp259200_k${TT_FUTURE_BINS}_v1.pkl"
 TT_FOLLOWER="${TT_DIR}/follower_to${TT_TO}_l6_v1.pkl"
 TT_GLOBAL="${TT_DIR}/global_${TT_TO}.pkl"
 TT_SEED="${TT_SEED:-7}"
@@ -19,10 +24,10 @@ TT_DEVICE="${TT_DEVICE:-cuda:0}"
 if [[ "$TT_ACTION" == _prepare_worker ]]; then
   python -B -u tools/prepare_observation_setting.py \
     --observation "$TT_TO" --prediction 259200 \
-    --reference-data data/twitter_A_images --output-data "$TT_DIR"
+    --future-bins "$TT_FUTURE_BINS" --reference-data data/twitter_A_images --output-data "$TT_DIR"
   python -B -u tools/validate_future_labels.py \
     --raw data/twitter_A_images/datasets.pkl --cache "$TT_TARGET" \
-    --observation "$TT_TO" --prediction 259200 --future-bins 7 \
+    --observation "$TT_TO" --prediction 259200 --future-bins "$TT_FUTURE_BINS" \
     --global-cache "$TT_GLOBAL" --graph-data "$TT_DATA" \
     --follower-cache "$TT_FOLLOWER" --max-seq 100
   python -B - "$TT_DIR" <<'PY'
@@ -42,7 +47,7 @@ fi
 
 if [[ "$TT_ACTION" == _train_worker ]]; then
   TT_RUN="${3:?missing output directory}"
-  python -B - "$TT_DIR" "$TT_TO" <<'PY'
+  python -B - "$TT_DIR" "$TT_TO" "$TT_FUTURE_BINS" <<'PY'
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 r = json.loads((p / 'time_setting_preparation.json').read_text())
@@ -52,11 +57,12 @@ assert v['status'] == 'PASS' and v['all_split_graph_join']
 assert r['task_config'] == v['task_config']
 assert r['task_config']['observation_seconds'] == int(sys.argv[2])
 assert r['task_config']['prediction_seconds'] == 259200
+assert r['task_config']['future_bins'] == int(sys.argv[3])
 print('TIME_SETTING_VERIFIED:', r['task_config'], flush=True)
 PY
   exec python -B -u tools/train_trends.py \
     --route variational --graph-data "$TT_DATA" --global-cache "$TT_GLOBAL" \
-    --follower-cache "$TT_FOLLOWER" --target-cache "$TT_TARGET" \
+    --follower-cache "$TT_FOLLOWER" --target-cache "$TT_TARGET" --future-bins "$TT_FUTURE_BINS" \
     --max-seq 100 --epochs 50 --patience 10 --batch-size 64 \
     --lr 0.001 --weight-decay 0.000001 --clip-norm 5 \
     --kl-beta 0.4 --mse-beta 0.5 \
@@ -78,7 +84,7 @@ if [[ "$TT_ACTION" == train && ! -f "${TT_DIR}/time_setting_validation.json" ]];
   exit 1
 fi
 mkdir -p outputs
-TT_RUN="outputs/twitter_A_o${TT_TO}_p259200_${TT_ACTION}_seed${TT_SEED}_$(date +%Y%m%d_%H%M%S)_${BASHPID}"
+TT_RUN="outputs/twitter_A_o${TT_TO}_p259200${TT_K_SUFFIX}_${TT_ACTION}_seed${TT_SEED}_$(date +%Y%m%d_%H%M%S)_${BASHPID}"
 nohup bash tools/launch_time_settings.sh "_${TT_ACTION}_worker" "$TT_TO" "$TT_RUN" \
   > "${TT_RUN}.log" 2>&1 < /dev/null &
 TT_PID=$!

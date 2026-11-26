@@ -22,7 +22,8 @@ from data_processing.dataset_protocol import (WEIBO_DEDUPLICATION_POLICY, audit_
     frozen_raw_identity, frozen_splits, raw_for_setting, read_raw, require, source_matches, task_config, train_arguments,
     validate_raw_structure, verify_global, verify_graph)
 from data_processing.follower_bins import prepare_records as prepare_followers
-from data_processing.future_labels import FutureLabelIndex, file_source, prepare_records as prepare_targets
+from data_processing.future_labels import (DEFAULT_FUTURE_BINS, FutureLabelIndex, file_source,
+                                           prepare_records as prepare_targets)
 from data_processing.image_preprocessing import read_image_preprocessing
 from data_processing.image_media import CascadeImages
 
@@ -96,12 +97,12 @@ def checked_hashtag_gallery(photos, raw_path):
     return photos.resolve()
 
 
-def inspect_hashtag(raw, source, config, photos):
+def inspect_hashtag(raw, source, config, photos, future_bins=DEFAULT_FUTURE_BINS):
     from PIL import Image
     settings = {}
     for observation, prediction in config['settings']:
         selected = raw_for_setting(raw, config, observation)
-        audit = audit_raw(selected, source, {**config, 'settings': [[observation, prediction]]})
+        audit = audit_raw(selected, source, {**config, 'settings': [[observation, prediction]]}, future_bins)
         key = f'o{observation}_p{prediction}'
         counts, paths = Counter(), set()
         for cid, events in selected[0].items():
@@ -128,7 +129,7 @@ def inspect_hashtag(raw, source, config, photos):
             'photos': str(photos), 'split_seed': 0, 'training_seed': 7, 'settings': settings}
 
 
-def inspect(args, config, commit):
+def inspect(args, config, commit, future_bins=DEFAULT_FUTURE_BINS):
     require(args.raw is not None, 'inspect requires --raw')
     require(not args.output.exists(), 'Output exists; choose a new inspection directory')
     raw, source = read_raw(args.raw, config)
@@ -136,9 +137,9 @@ def inspect(args, config, commit):
         raw, deduplication = deduplicate_weibo_reposts(raw, config['settings'])
     if args.dataset == 'hashtag':
         photos = checked_hashtag_gallery(args.photos, args.raw)
-        result = inspect_hashtag(raw, source, config, photos)
+        result = inspect_hashtag(raw, source, config, photos, future_bins)
     else:
-        result = audit_raw(raw, source, config)
+        result = audit_raw(raw, source, config, future_bins)
     result.update(commit=commit, dataset_config_sha256=digest(config), optimizer_updates=0)
     args.output.mkdir(parents=True)
     if args.dataset == 'weibo':
@@ -181,10 +182,10 @@ def prepare(args, config, commit, task):
                            if args.dataset == 'hashtag' else config)
     splits = frozen_splits(raw[0])
     require(digest(splits) == setting_audit['split_identity_sha256'], 'Inspection split identity differs')
-    names = cache_names(args.observation, args.prediction)
+    names = cache_names(args.observation, args.prediction, task['future_bins'])
     child_environment = {**os.environ, 'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1'}
     if args.dataset in ('weibo', 'hashtag'):
-        targets = prepare_targets(raw[0], source, args.observation, args.prediction, 7)
+        targets = prepare_targets(raw[0], source, args.observation, args.prediction, task['future_bins'])
         followers = follower_payload(raw, source, config, args.observation)
         del raw
         gc.collect()
@@ -211,14 +212,15 @@ def prepare(args, config, commit, task):
                 path = (args.reference_data / names[key]).resolve()
                 require(path.is_file(), 'Missing original Twitter reference cache: ' + str(path))
                 (data / names[key]).symlink_to(os.path.relpath(path, data.resolve()))
-            dump(data / names['target'], prepare_targets(raw[0], source, 10800, 86400, 7))
+            dump(data / names['target'], prepare_targets(raw[0], source, 10800, 86400, task['future_bins']))
             dump(data / names['follower'], follower_payload(raw, source, config, 10800))
         del raw
         gc.collect()
         if [args.observation, args.prediction] != [10800, 86400]:
             subprocess.run([sys.executable, '-B', '-u', str(ROOT / 'tools/prepare_observation_setting.py'),
                 '--observation', str(args.observation), '--prediction', str(args.prediction),
-                '--reference-data', str(args.reference_data), '--output-data', str(data)],
+                '--reference-data', str(args.reference_data), '--output-data', str(data),
+                '--future-bins', str(task['future_bins'])],
                 cwd=ROOT, env=child_environment, check=True)
             link = data / 'datasets.pkl'
             require(link.is_symlink() and link.resolve() == args.raw.resolve(), 'Unexpected Twitter source link')
@@ -252,7 +254,7 @@ def prepared(args, config, task):
         verify_weibo_original_source(record, config)
         require(source_matches(file_source(data / 'datasets.pkl'), record['source']),
                 'Prepared deduplicated Weibo source fingerprint changed')
-    names = cache_names(args.observation, args.prediction)
+    names = cache_names(args.observation, args.prediction, task['future_bins'])
     require(record['cache_files'] == fingerprints(data, names), 'Prepared cache fingerprints changed')
     require(digest(read(data / 'frozen_split_ids.json')) == record['split_identity_sha256'], 'Frozen IDs changed')
     metadata = read_image_preprocessing(data, record['source'], task, 100)
@@ -395,7 +397,8 @@ def train(args, config, commit, task):
     require(args.device == 'cuda:0', 'Map the chosen physical GPU to logical cuda:0')
     command = [sys.executable, '-B', '-u', str(ROOT / 'tools/train_trends.py'),
                *train_arguments(graph_name(args.output_data), args.output_data, args.output,
-                                args.observation, args.prediction, args.device)]
+                                args.observation, args.prediction, args.device,
+                                future_bins=task['future_bins'])]
     if args.dataset == 'hashtag':
         require(validation.get('fusion') == HASHTAG_FUSION, 'Hashtag validation used a different fusion')
         command.extend(['--fusion', HASHTAG_FUSION])
@@ -432,7 +435,7 @@ def summarize(args, config, commit, task):
         require(source_matches(report['source'], record['source']), 'Training used a different Weibo source')
     rows = read(run / 'test_predictions.json')
     frozen = read(args.output_data / 'frozen_split_ids.json')
-    targets = load(args.output_data / cache_names(args.observation, args.prediction)['target'])['records']
+    targets = load(args.output_data / cache_names(args.observation, args.prediction, task['future_bins'])['target'])['records']
     expected = {cid: targets[cid]['future_increment'] for cid, v in frozen.items() if v['split'] == 'test'}
     actual = {r['raw_cascade_id']: r['target_popularity'] for r in rows}
     require(len(actual) == len(rows) and actual == expected, 'Final test ID/label coverage differs')
@@ -461,6 +464,7 @@ def main():
     parser.add_argument('--dataset', choices=('twitter', 'weibo', 'hashtag'), required=True)
     parser.add_argument('--observation', type=int)
     parser.add_argument('--prediction', type=int)
+    parser.add_argument('--future-bins', type=int, default=DEFAULT_FUTURE_BINS)
     parser.add_argument('--raw', type=Path)
     parser.add_argument('--photos', type=Path, help='Hashtag user-directory gallery (inspect)')
     parser.add_argument('--output-data', type=Path)
@@ -471,15 +475,17 @@ def main():
     parser.add_argument('--run-dir', type=Path)
     parser.add_argument('--device', default='cuda:0')
     args = parser.parse_args()
+    if args.future_bins < 1:
+        parser.error('--future-bins must be positive')
     config = dataset_config(args.dataset)
     commit = code_identity()
     os.chdir(ROOT)
     if args.action == 'inspect':
         require(args.output is not None, 'inspect needs --output')
-        inspect(args, config, commit)
+        inspect(args, config, commit, args.future_bins)
         return
     require(args.output_data is not None, 'Action needs --output-data')
-    task = task_config(config, args.observation, args.prediction)
+    task = task_config(config, args.observation, args.prediction, args.future_bins)
     if args.action != 'prepare':
         require(args.output is not None, 'Action needs --output')
     {'prepare': prepare, 'validate': validate, 'train': train, 'summarize': summarize}[args.action](

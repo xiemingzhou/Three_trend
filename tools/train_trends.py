@@ -11,7 +11,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
-from data_processing.future_labels import FutureLabelIndex, file_source
+from data_processing.future_labels import FutureLabelIndex, file_source, check_future_bins
 from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
 from model.cumulative_ode import CumulativeODEError, MONOTONICITY_TOLERANCE
 from training.ode_diagnostics import ODEMonotonicityStats, save_ode_failure
@@ -34,6 +34,7 @@ def main():
     parser.add_argument('--fusion', choices=FUSION_CHOICES, default=DEFAULT_FUSION,
                         help='Observed condition fusion (default: %(default)s); use the same value on resume')
     parser.add_argument('--target-cache', type=Path, required=True)
+    parser.add_argument('--future-bins', type=int, help='Check the target cache bin count when supplied')
     parser.add_argument('--graph-data', default='mmcas_Twitter')
     parser.add_argument('--follower-cache', type=Path, required=True)
     parser.add_argument('--global-cache', type=Path, required=True)
@@ -72,6 +73,7 @@ def main():
     with args.target_cache.open('rb') as handle:
         index = FutureLabelIndex(pickle.load(handle))
     task = index.config
+    check_future_bins(task, args.future_bins)
     resolved_model_config = model_config(args.route, task, future_ode_rtol=args.future_ode_rtol,
                                          future_ode_atol=args.future_ode_atol,
                                          attribute_graph_direction=args.attribute_graph_direction,

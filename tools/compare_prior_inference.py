@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from data_processing.future_labels import FutureLabelIndex, file_source
+from data_processing.future_labels import FutureLabelIndex, file_source, check_future_bins
 from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
 from training.config import model_config, normalize_model_config
 
@@ -27,6 +27,7 @@ def main():
     parser.add_argument('--global-cache', type=Path, required=True)
     parser.add_argument('--follower-cache', type=Path, required=True)
     parser.add_argument('--target-cache', type=Path, required=True)
+    parser.add_argument('--future-bins', type=int, help='Check the target cache bin count when supplied')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--batch-size', type=int, help='Defaults to the checkpoint training batch size')
     parser.add_argument('--samples', type=int, choices=(4, 8), default=4)
@@ -58,6 +59,7 @@ def main():
     with args.target_cache.open('rb') as handle:
         index = FutureLabelIndex(pickle.load(handle))
     task = index.config
+    check_future_bins(task, args.future_bins)
     if task != saved['task_config']:
         raise ValueError('Checkpoint and target time/count configurations differ')
     config = normalize_model_config(saved['model_config'])

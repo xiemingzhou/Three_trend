@@ -6,7 +6,7 @@ import pickle
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from data_processing.future_labels import (prepare_records, file_source, load_cascades,
+from data_processing.future_labels import (DEFAULT_FUTURE_BINS, prepare_records, file_source, load_cascades,
                                             FutureLabelIndex, audit_global_mapping, load_global_mapping)
 
 
@@ -16,7 +16,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--observation', type=float, default=10800)
     parser.add_argument('--prediction', type=float, default=86400)
-    parser.add_argument('--future-bins', type=int, default=7)
+    parser.add_argument('--future-bins', type=int, default=DEFAULT_FUTURE_BINS)
     parser.add_argument('--global-cache', type=Path, help='Optional same-source legacy mapping/total audit before writing')
     args = parser.parse_args()
     if args.output.exists():

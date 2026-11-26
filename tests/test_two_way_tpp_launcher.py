@@ -14,20 +14,20 @@ from tools import launch_two_way_tpp as launcher
 
 
 class TwoWayTPPLauncherTests(unittest.TestCase):
-    def cache(self, root, dataset, observation, *, prediction=None, graph_data=None):
+    def cache(self, root, dataset, observation, *, prediction=None, graph_data=None, future_bins=7):
         config = dataset_config(dataset)
         prediction = config['settings'][0][1] if prediction is None else prediction
-        task = task_config(config, observation, prediction)
+        task = task_config(config, observation, prediction, future_bins)
         data = root / 'data' / (graph_data or f'{dataset}_o{observation}_p{prediction}')
         data.mkdir(parents=True)
-        names = cache_names(observation, prediction)
+        names = cache_names(observation, prediction, future_bins)
         for name in names.values():
             (data / name).write_bytes(b'fixture')
         source = {'path': 'raw.pkl', 'sha256': 'a' * 64, 'bytes': 100}
         raw = {'1': [['1', 'user', 'root', '', [], []],
                      ['1', 'user', 'repost', 'user', observation + 1, '', [], []]]}
         with (data / names['target']).open('wb') as handle:
-            pickle.dump(prepare_records(raw, source, observation, prediction), handle)
+            pickle.dump(prepare_records(raw, source, observation, prediction, future_bins), handle)
         (data / names['image_preprocessing']).write_text(json.dumps({
             'schema': 'image_preprocessing_v1', 'status': 'COMPLETE', 'source': source,
             'image_mode': config['image_mode'], 'observation_seconds': observation,
@@ -60,6 +60,17 @@ class TwoWayTPPLauncherTests(unittest.TestCase):
                     self.assertIn('CUDA_VISIBLE_DEVICES=2', command)
                 child.assert_not_called()
                 self.assertFalse((root / 'outputs').exists())
+
+    def test_sixteen_bins_reuse_the_same_graph_cache_directory(self):
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()) as out:
+            root = Path(folder)
+            self.cache(root, 'weibo', 1800, future_bins=16)
+            with patch.object(launcher, 'ROOT', root):
+                launcher.main(['--dataset', 'weibo', '--observation', '1800',
+                               '--future-bins', '16', '--gpu', '0', '--dry-run'])
+            self.assertIn('--graph-data weibo_o1800_p86400', out.getvalue())
+            self.assertIn('future_to1800_tp86400_k16_v1.pkl', out.getvalue())
+            self.assertIn('--future-bins 16', out.getvalue())
 
     def test_gpu_selection_is_per_child_and_outputs_are_unique(self):
         with tempfile.TemporaryDirectory() as folder:
