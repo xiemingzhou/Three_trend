@@ -59,14 +59,14 @@ OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 "$TRAIN_PY" -B -m unittest discover -s tests
 
 ## 生成 Twitter A 1h→72h 的 Top-30 缓存
 
-设置 `RETRIEVAL_PY` 为 158 上已能运行学姐带时间版本脚本的 Python。该环境负责 Qwen 与 NetLSD，训练继续使用 `TRAIN_PY`。把 `GPU=3` 替换为显存充足的空闲物理卡。
+158 上用带事件时间版本所用的 `xxw_retrieval` 环境生成缓存。该环境包含 `qwen-vl-utils 0.0.14`、`transformers 4.57.3` 和 `NetLSD 1.0.2`。正式训练仍使用 `TRAIN_PY`。把 `GPU=3` 替换为显存充足的空闲物理卡。
 
 ```bash
 nvidia-smi
 GPU=3
 K=7
-RETRIEVAL_PY=python
-"$RETRIEVAL_PY" -c 'import torch, transformers, qwen_vl_utils, netlsd, networkx; print(torch.__version__, transformers.__version__)'
+RETRIEVAL_PY=/home/xiaoweixi/.conda/envs/xxw_retrieval/bin/python
+"$RETRIEVAL_PY" -B -c 'import sys, torch, torchvision, transformers, netlsd, networkx; from qwen_vl_utils import process_vision_info; print(sys.executable, torch.__version__, transformers.__version__)'
 
 TASK=twitter
 TO=3600
