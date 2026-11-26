@@ -134,8 +134,10 @@ class RetrievalModelTests(unittest.TestCase):
         models, states = [], []
         for enabled in (False, True):
             torch.manual_seed(7)
-            models.append(VariationalPopularityModel(Encoder(), 16, task['tau_edges'], 1/8,
-                                                      latent_hidden=4, retrieval_center_enabled=enabled))
+            model = VariationalPopularityModel(Encoder(), 16, task['tau_edges'], 1/8,
+                                               latent_hidden=4, retrieval_center_enabled=enabled)
+            # Match prior evaluation: disable curve attention dropout while keeping autograd.
+            models.append(model.eval())
             states.append(torch.get_rng_state())
         plain, retrieval = models
         torch.testing.assert_close(states[0], states[1], rtol=0, atol=0)
@@ -153,7 +155,7 @@ class RetrievalModelTests(unittest.TestCase):
         inputs = prepare_inputs(batch, 'variational', device)
         baseline = plain.predict(**no_center, noise=noise)
         initial = retrieval.predict(**inputs, noise=noise)
-        for key in ('prior_mu', 'popularity', 'log_cumulative'):
+        for key in ('condition', 'prior_mu', 'popularity', 'log_cumulative'):
             torch.testing.assert_close(baseline[key], initial[key], rtol=0, atol=0)
         self.assertEqual(initial['log_cumulative'].shape, (2, 17))
         self.assertNotIn('retrieval_center', retrieval.encoder.test_inputs)
