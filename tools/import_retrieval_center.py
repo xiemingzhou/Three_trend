@@ -24,20 +24,27 @@ def read_pickle(path):
     return pickle.loads(content), fingerprint
 
 
-def bind_center_rows(split, observations, vectors, expected_ids, index):
-    if len(observations) != len(vectors):
-        raise ValueError(f'{split}: observation and center row counts differ')
-    ids = [precise_id(row['cascade_id']) for row in observations]
+def bind_center_ids(split, ids, vectors, expected_ids):
+    if not isinstance(ids, (list, tuple)) or any(not isinstance(cid, str) or not cid for cid in ids):
+        raise ValueError(f'{split}: center query IDs must be nonempty strings')
+    if len(ids) != len(vectors):
+        raise ValueError(f'{split}: query ID and center row counts differ')
     actual = set(ids)
     if len(actual) != len(ids) or actual != expected_ids:
         raise ValueError(f'{split}: center query IDs differ from global mapping. '
                          f'Duplicates={len(ids) - len(actual)}, '
                          f'missing={sorted(expected_ids - actual)[:5]}, extra={sorted(actual - expected_ids)[:5]}')
+    return dict(zip(ids, vectors, strict=True))
+
+
+def bind_center_rows(split, observations, vectors, expected_ids, index):
+    ids = [precise_id(row['cascade_id']) for row in observations]
+    centers = bind_center_ids(split, ids, vectors, expected_ids)
     for cid, row in zip(ids, observations, strict=True):
         label = index[cid]
         if len(row['events']) - 1 != label['observed_reposts'] or row['label'] != label['future_increment']:
             raise ValueError(f'{split}/{cid}: observation count or future total differs from target cache')
-    return dict(zip(ids, vectors, strict=True))
+    return centers
 
 
 def import_centers(source_dir, target_cache, global_cache):
@@ -58,16 +65,29 @@ def import_centers(source_dir, target_cache, global_cache):
 
     splits, sources = {}, {}
     for split, stem in SPLIT_FILES.items():
-        observed_path = source_dir / f'{stem}_{OBSERVATION}.pkl'
         center_path = source_dir / f'{stem}_t{OBSERVATION}_center{bins}_top{TOP_K}_maxseq100.pkl'
-        observations, observed_source = read_pickle(observed_path)
-        vectors, center_source = read_pickle(center_path)
-        if (not isinstance(vectors, np.ndarray) or vectors.ndim != 2 or vectors.shape[1] != bins
-                or not np.issubdtype(vectors.dtype, np.floating)):
-            raise ValueError(f'{split}: expected a floating-point center matrix [N,{bins}]')
-        splits[split] = bind_center_rows(split, observations, vectors.tolist(), expected[split], index)
-        sources[split] = {'observations': {'path': str(observed_path), **observed_source},
-                          'center': {'path': str(center_path), **center_source}}
+        center, center_source = read_pickle(center_path)
+        center_record = {'path': str(center_path), **center_source}
+        if isinstance(center, dict):
+            if 'cascade_ids' not in center or 'centers' not in center:
+                raise ValueError(f'{split}: expected cascade_ids and centers in {center_path.name}')
+            ids = center['cascade_ids']
+            if isinstance(ids, np.ndarray):
+                ids = ids.tolist()
+            vectors = np.asarray(center['centers'])
+            if vectors.ndim != 2 or vectors.shape[1] != bins or vectors.dtype.kind not in 'fiu':
+                raise ValueError(f'{split}: expected a numeric center matrix [N,{bins}]')
+            splits[split] = bind_center_ids(split, ids, vectors.tolist(), expected[split])
+            sources[split] = {'center': center_record}
+        else:
+            if (not isinstance(center, np.ndarray) or center.ndim != 2 or center.shape[1] != bins
+                    or not np.issubdtype(center.dtype, np.floating)):
+                raise ValueError(f'{split}: expected a floating-point center matrix [N,{bins}]')
+            observed_path = source_dir / f'{stem}_{OBSERVATION}.pkl'
+            observations, observed_source = read_pickle(observed_path)
+            splits[split] = bind_center_rows(split, observations, center.tolist(), expected[split], index)
+            sources[split] = {'observations': {'path': str(observed_path), **observed_source},
+                              'center': center_record}
     validate_center_vectors(splits, bins)
     identity = {'raw_sha256': index.source['sha256'], 'raw_bytes': index.source['bytes'],
                 'target': target_fingerprint,
@@ -97,7 +117,7 @@ def write_output(output, payload):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source-dir', type=Path, required=True, help='Matching observation and center PKLs')
+    parser.add_argument('--source-dir', type=Path, required=True, help='Center PKLs, with observation PKLs for bare matrices')
     parser.add_argument('--global-cache', type=Path, required=True)
     parser.add_argument('--target-cache', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)

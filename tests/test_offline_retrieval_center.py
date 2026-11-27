@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from data_processing.future_labels import file_source, make_config, prepare_records
 from data_processing.retrieval_center import SCHEMA, SPLITS, TOP_K, check_checkpoint_center, load_retrieval_centers
-from tools.import_retrieval_center import SPLIT_FILES, bind_center_rows, import_centers, write_output
+from tools.import_retrieval_center import SPLIT_FILES, bind_center_ids, bind_center_rows, import_centers, write_output
 from training.config import normalize_model_config
 
 
@@ -27,6 +27,41 @@ def dump(path, value):
 
 
 class OfflineCenterTests(unittest.TestCase):
+    def test_binds_file_ids_without_changing_their_order_or_precision(self):
+        first, second = '1234567890123456780', '1234567890123456781'
+        expected = {first, second}
+        vectors = [[2.] * 16, [1.] * 16]
+        self.assertEqual(bind_center_ids('train', [second, first], vectors, expected),
+                         {second: vectors[0], first: vectors[1]})
+        with self.assertRaisesRegex(ValueError, 'row counts'):
+            bind_center_ids('train', [second, first], vectors[:1], expected)
+        with self.assertRaisesRegex(ValueError, 'must be nonempty strings'):
+            bind_center_ids('train', [int(second), first], vectors, expected)
+        for invalid in ([second, second], [second, 'other']):
+            with self.assertRaisesRegex(ValueError, 'query IDs differ'):
+                bind_center_ids('train', invalid, vectors, expected)
+
+    @unittest.skipUnless(importlib.util.find_spec('numpy'), 'requires NumPy')
+    def test_imports_id_keyed_centers_without_observation_files(self):
+        train_ids = ['1234567890123456780', '1234567890123456781']
+        ids = {'train': train_ids, 'valid': ['v'], 'test': ['t']}
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder)
+            target, global_cache = data / 'target.pkl', data / 'global.pkl'
+            raw = {cid: [[cid, 'u', '', 'root', [], []]] for group in ids.values() for cid in group}
+            source = {'sha256': '0' * 64, 'bytes': 1}
+            dump(target, prepare_records(raw, source, 3600, 259200, 16))
+            mapping = {cid: [cid, 0, split] for split, group in ids.items() for cid in group}
+            dump(global_cache, ([], {}, mapping, 1))
+            for split, stem in SPLIT_FILES.items():
+                query_ids = list(reversed(ids[split]))
+                vectors = [[float(i)] * 16 for i in range(len(query_ids))]
+                dump(data / f'{stem}_t3600_center16_top30_maxseq100.pkl',
+                     {'cascade_ids': query_ids, 'centers': vectors})
+            payload = import_centers(data, target, global_cache)
+            self.assertEqual(payload['splits']['train'], {train_ids[0]: [1.] * 16, train_ids[1]: [0.] * 16})
+            self.assertTrue(all(set(source) == {'center'} for source in payload['sources'].values()))
+
     def test_binds_observation_order_to_exact_ids(self):
         first, second = '1234567890123456780', '1234567890123456781'
         label = {'observed_reposts': 0, 'future_increment': 2}
