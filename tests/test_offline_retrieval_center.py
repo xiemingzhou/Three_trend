@@ -80,6 +80,43 @@ class OfflineCenterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'future total'):
             bind_center_rows('train', [rows[0], {**rows[1], 'label': 3}], [first_vec, second_vec], ids, index)
 
+    def test_imports_current_center_rows_using_target_window_and_bins(self):
+        ids = {'train': ['a', 'b'], 'valid': ['v'], 'test': ['t']}
+        raw = {cid: [[cid, 'u', '', 'root', [], []]] for group in ids.values() for cid in group}
+        source = {'sha256': '0' * 64, 'bytes': 1}
+        mapping = {cid: [cid, 0, split] for split, group in ids.items() for cid in group}
+        for dataset, observation, prediction, bins in (('weibo', 1800, 86400, 7),
+                                                        ('twitter_A_images', 3600, 259200, 32)):
+            with self.subTest(dataset=dataset), tempfile.TemporaryDirectory() as folder:
+                data = Path(folder) / f'{dataset}_o{observation}_p{prediction}'
+                data.mkdir()
+                target, global_cache = data / 'target.pkl', data / 'global.pkl'
+                dump(target, prepare_records(raw, source, observation, prediction, bins))
+                dump(global_cache, ([], {}, mapping, 1))
+                rows = {}
+                for split, stem in SPLIT_FILES.items():
+                    path = data / f'{stem}_t{observation}_center_k{bins}_top30.pkl'
+                    rows[split] = [{'cascade_id': cid, 'center': [float(i)] * bins}
+                                   for i, cid in enumerate(reversed(ids[split]))]
+                    dump(path, rows[split])
+                payload = import_centers(data, target, global_cache)
+                self.assertEqual(payload['task_config'], make_config(observation, prediction, bins))
+                self.assertEqual(payload['splits']['train'], {'b': [0.] * bins, 'a': [1.] * bins})
+                self.assertTrue(all(set(source) == {'center'} for source in payload['sources'].values()))
+
+                center_path = data / f'train_t{observation}_center_k{bins}_top30.pkl'
+                dump(center_path, [rows['train'][0]] * 2)
+                with self.assertRaisesRegex(ValueError, 'query IDs differ'):
+                    import_centers(data, target, global_cache)
+                rows['train'][0]['center'].pop()
+                dump(center_path, rows['train'])
+                with self.assertRaisesRegex(ValueError, 'Invalid retrieval center'):
+                    import_centers(data, target, global_cache)
+
+                (data / f'val_t{observation}_center_k{bins}_top30.pkl').unlink()
+                with self.assertRaisesRegex(FileNotFoundError, 'incomplete center export.*val_'):
+                    import_centers(data, target, global_cache)
+
     def test_cache_task_fingerprint_width_and_checkpoint(self):
         task = make_config(3600, 259200, 16)
         identity = {'raw_sha256': 'raw', 'raw_bytes': 1, 'global': {'sha256': 'g'}, 'target': {'sha256': 't'}}

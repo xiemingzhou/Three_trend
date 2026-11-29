@@ -1,4 +1,4 @@
-"""Import the prepared Twitter A 1h to 72h Top-30 centers by raw cascade ID."""
+"""Import offline Top-30 centers for the task in the target cache."""
 import argparse
 import hashlib
 import json
@@ -13,8 +13,6 @@ from data_processing.future_labels import FutureLabelIndex, audit_global_mapping
 from data_processing.retrieval_center import SCHEMA, TOP_K, validate_center_vectors
 
 
-OBSERVATION = 3600
-PREDICTION = 259200
 SPLIT_FILES = {'train': 'train', 'valid': 'val', 'test': 'test'}
 
 
@@ -47,15 +45,30 @@ def bind_center_rows(split, observations, vectors, expected_ids, index):
     return centers
 
 
-def import_centers(source_dir, target_cache, global_cache):
-    import numpy as np
+def center_paths(source_dir, observation, bins):
+    filenames = (
+        f't{observation}_center_k{bins}_top{TOP_K}.pkl',
+        f't{observation}_center{bins}_top{TOP_K}_maxseq100.pkl',
+    )
+    for suffix in filenames:
+        paths = {split: source_dir / f'{stem}_{suffix}' for split, stem in SPLIT_FILES.items()}
+        missing = [path.name for path in paths.values() if not path.is_file()]
+        if len(missing) == len(paths):
+            continue
+        if missing:
+            raise FileNotFoundError(f'{source_dir}: incomplete center export, missing {", ".join(missing)}')
+        return paths
+    raise FileNotFoundError(f'{source_dir}: expected train, val and test center files ending in '
+                            f'{filenames[0]} or {filenames[1]}')
 
+
+def import_centers(source_dir, target_cache, global_cache):
     labels, target_fingerprint = read_pickle(target_cache)
     index = FutureLabelIndex(labels)
     task = index.config
-    if (task['observation_seconds'], task['prediction_seconds']) != (OBSERVATION, PREDICTION):
-        raise ValueError('This importer requires the Twitter A 1h to 72h target window')
+    observation = f'{task["observation_seconds"]:g}'
     bins = task['future_bins']
+    paths = center_paths(source_dir, observation, bins)
     mapping = load_global_mapping(global_cache)
     audit_global_mapping(index, mapping)
     global_fingerprint = file_source(global_cache)
@@ -64,11 +77,18 @@ def import_centers(source_dir, target_cache, global_cache):
         expected[row[2]].add(precise_id(cid))
 
     splits, sources = {}, {}
-    for split, stem in SPLIT_FILES.items():
-        center_path = source_dir / f'{stem}_t{OBSERVATION}_center{bins}_top{TOP_K}_maxseq100.pkl'
+    for split, center_path in paths.items():
         center, center_source = read_pickle(center_path)
-        center_record = {'path': str(center_path), **center_source}
-        if isinstance(center, dict):
+        sources[split] = {'center': {'path': str(center_path), **center_source}}
+        if isinstance(center, list):
+            if any(not isinstance(row, dict) or 'cascade_id' not in row or 'center' not in row for row in center):
+                raise ValueError(f'{center_path}: expected rows with cascade_id and center')
+            ids = [precise_id(row['cascade_id']) for row in center]
+            vectors = [row['center'] for row in center]
+            splits[split] = bind_center_ids(split, ids, vectors, expected[split])
+        elif isinstance(center, dict):
+            import numpy as np
+
             if 'cascade_ids' not in center or 'centers' not in center:
                 raise ValueError(f'{split}: expected cascade_ids and centers in {center_path.name}')
             ids = center['cascade_ids']
@@ -78,21 +98,22 @@ def import_centers(source_dir, target_cache, global_cache):
             if vectors.ndim != 2 or vectors.shape[1] != bins or vectors.dtype.kind not in 'fiu':
                 raise ValueError(f'{split}: expected a numeric center matrix [N,{bins}]')
             splits[split] = bind_center_ids(split, ids, vectors.tolist(), expected[split])
-            sources[split] = {'center': center_record}
         else:
+            import numpy as np
+
             if (not isinstance(center, np.ndarray) or center.ndim != 2 or center.shape[1] != bins
                     or not np.issubdtype(center.dtype, np.floating)):
                 raise ValueError(f'{split}: expected a floating-point center matrix [N,{bins}]')
-            observed_path = source_dir / f'{stem}_{OBSERVATION}.pkl'
+            observed_path = source_dir / f'{SPLIT_FILES[split]}_{observation}.pkl'
             observations, observed_source = read_pickle(observed_path)
             splits[split] = bind_center_rows(split, observations, center.tolist(), expected[split], index)
-            sources[split] = {'observations': {'path': str(observed_path), **observed_source},
-                              'center': center_record}
+            sources[split] = {'observations': {'path': str(observed_path), **observed_source}, **sources[split]}
     validate_center_vectors(splits, bins)
     identity = {'raw_sha256': index.source['sha256'], 'raw_bytes': index.source['bytes'],
                 'target': target_fingerprint,
                 'global': {key: global_fingerprint[key] for key in ('sha256', 'bytes')}}
-    return {'schema': SCHEMA, 'dataset': 'twitter_A', 'task_config': task, 'top_k': TOP_K,
+    dataset = source_dir.name.split(f'_o{observation}_p', 1)[0].removesuffix('_images')
+    return {'schema': SCHEMA, 'dataset': dataset, 'task_config': task, 'top_k': TOP_K,
             'data_identity': identity, 'sources': sources, 'splits': splits}
 
 
@@ -117,7 +138,8 @@ def write_output(output, payload):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source-dir', type=Path, required=True, help='Center PKLs, with observation PKLs for bare matrices')
+    parser.add_argument('--source-dir', type=Path, required=True,
+                        help='One task directory with train/val/test center PKLs and observation PKLs for old matrices')
     parser.add_argument('--global-cache', type=Path, required=True)
     parser.add_argument('--target-cache', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)

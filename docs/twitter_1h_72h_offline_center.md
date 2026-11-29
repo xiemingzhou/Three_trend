@@ -41,6 +41,20 @@ mkdir -p data outputs/retrieval_centers &&
 
 导入成功时输出实际 `future_bins`，三个 split 的行数分别应为 `17248`、`3696` 和 `3695`。已有同一份 JSON 时可复用。新产物使用新的输出文件名。
 
+新版离线检索交付 `{train,val,test}_t{To}_center_k{K}_top30.pkl`。每个文件是逐行的 `{'cascade_id': 原始ID, 'center': K维向量}` 列表。Twitter 和微博都可用同一条导入命令，`To` 和 `K` 由 `--target-cache` 读取。请将来源目录、目标缓存和 global 缓存指向同一窗口。新版文件缺少任何一个 split 都会报错，待三份齐全后再导入。历史的 `center{K}_top30_maxseq100.pkl` 仍可导入。正在续训的任务继续传原有 JSON。
+
+微博 0.5h→24h、K=7 在 158 的导入示例。在本分支仓库根目录执行，预期三组分别为 3,923、840、840 条。
+
+```bash
+PROJECTS=/mnt/network_data/personal_space/xiemingzhou/projects
+CACHE="$PROJECTS/Three_trend_cache/data/weibo_o1800_p86400"
+TRAIN_PY=/mnt/network_data/personal_space/xiemingzhou/envs/xmz_concat/bin/python
+"$TRAIN_PY" -B tools/import_retrieval_center.py --source-dir "$CACHE" \
+  --global-cache "$CACHE/global_1800.pkl" \
+  --target-cache "$CACHE/future_to1800_tp86400_k7_v1.pkl" \
+  --output outputs/retrieval_centers/weibo_o1800_p86400_k7_top30_id_v1.json
+```
+
 ## 验收和启动
 
 CPU 合成验收覆盖 ID 对齐、检查点指纹、K=16 投影、梯度、正式训练、单次先验评估和续训。
