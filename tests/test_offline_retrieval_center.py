@@ -242,7 +242,7 @@ class OfflineCenterModelTests(unittest.TestCase):
         from data_processing.follower_bins import prepare_records as prepare_followers
         from tools import compare_prior_inference, train_trends
         from training.config import ObjectiveWeights
-        from training.engine import build_model, dataset, loader, seed_all, train_forward
+        from training.engine import build_model, dataset, loader, load_training_checkpoint, seed_all, train_forward
 
         def run(entry, args):
             with patch.object(sys, 'argv', [entry.__file__, *map(str, args)]), redirect_stdout(io.StringIO()):
@@ -339,6 +339,11 @@ class OfflineCenterModelTests(unittest.TestCase):
             active = data / 'run'
             run(train_trends, [*live, *train_flags, '--epochs', 1, '--output', active])
             best = torch.load(active / 'best.pth', map_location='cpu', weights_only=True)
+            saved = load_training_checkpoint(active / 'last.pth', torch.device('cuda:0'))
+            self.assertEqual(saved['device'], 'cpu')
+            adam_states = saved['optimizer_state_dict']['state'].values()
+            self.assertTrue(adam_states)
+            self.assertTrue(all(state['step'].device.type == 'cpu' for state in adam_states))
             self.assertEqual(best['model_config']['observation_encoder'], 'gru')
             self.assertEqual(best['model_config']['observed_otreg_strength'], 0.)
             self.assertTrue(best['model_config']['retrieval_center_enabled'])
