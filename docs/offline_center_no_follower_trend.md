@@ -4,7 +4,7 @@
 
 ## 一次性部署
 
-以下命令通过 Git bundle 把本地消融分支传到 158，在共享盘新建独立代码目录。先在本地 PowerShell 运行。
+以下命令通过 Git bundle 把本地消融分支传到 158。Git 工作区直接位于 `projects/Three_trend_no_follower_trend/`。先在本地 PowerShell 运行。
 
 ```powershell
 $repo = 'E:/澳大/research/9-mttcas/Three_trend'
@@ -14,11 +14,11 @@ if ($LASTEXITCODE) { throw 'Cannot resolve the ablation branch' }
 $bundle = Join-Path $env:TEMP "Three_trend_no_follower_${commit}.bundle"
 git -C $repo bundle create $bundle $branch
 if ($LASTEXITCODE) { throw 'Bundle creation failed' }
-ssh gpu-158 'mkdir -p /mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_no_follower_trend'
-if ($LASTEXITCODE) { throw 'Cannot create the experiment directory' }
-scp $bundle "gpu-158:/mnt/network_data/personal_space/xiemingzhou/projects/Three_trend_no_follower_trend/"
+$upload = ssh gpu-158 'mktemp -d /mnt/network_data/personal_space/xiemingzhou/projects/.Three_trend_no_follower_upload.XXXXXX'
+if ($LASTEXITCODE -or !$upload) { throw 'Cannot create the upload directory' }
+scp $bundle "gpu-158:$upload/"
 if ($LASTEXITCODE) { throw 'Bundle upload failed' }
-Write-Output "commit=$commit"
+Write-Output "BUNDLE=$upload/$(Split-Path -Leaf $bundle)"
 ssh gpu-158
 ```
 
@@ -30,20 +30,25 @@ ssh gpu-158
   PROJECTS=/mnt/network_data/personal_space/xiemingzhou/projects
   EXP="$PROJECTS/Three_trend_no_follower_trend"
   BRANCH=ablation/offline-center-no-follower-trend
-  shopt -s nullglob
-  bundles=("$EXP"/*.bundle)
-  [[ ${#bundles[@]} == 1 ]]
-  EXPECTED=${bundles[0]##*/Three_trend_no_follower_}
+  read -r -p '粘贴上一步 BUNDLE= 后的完整路径: ' BUNDLE
+  [[ "$BUNDLE" == "$PROJECTS"/.Three_trend_no_follower_upload.*/Three_trend_no_follower_*.bundle ]]
+  [[ -f "$BUNDLE" && ! -e "$EXP" && ! -L "$EXP" ]]
+  EXPECTED=${BUNDLE##*/Three_trend_no_follower_}
   EXPECTED=${EXPECTED%.bundle}
-  git clone --branch "$BRANCH" --single-branch "${bundles[0]}" "$EXP/code"
-  cd "$EXP/code"
+  git clone --branch "$BRANCH" --single-branch "$BUNDLE" "$EXP"
+  cd "$EXP"
   [[ $(git branch --show-current) == "$BRANCH" && $(git rev-parse HEAD) == "$EXPECTED" ]]
   for graph in twitter_A_images_o3600_p259200 twitter_A_images_o10800_p259200 \
       hashtag_o86400_p2419200 hashtag_o259200_p2419200 weibo_o1800_p86400 weibo_o3600_p86400; do
     [[ -d "$PROJECTS/Three_trend_cache/data/$graph" ]]
-    ln -sT "../../../Three_trend_cache/data/$graph" "data/$graph"
+    ln -sT "../../Three_trend_cache/data/$graph" "data/$graph"
     [[ "data/$graph" -ef "$PROJECTS/Three_trend_cache/data/$graph" ]]
   done
+  mkdir -p outputs/deployment
+  ARCHIVE="outputs/deployment/${BUNDLE##*/}"
+  mv -- "$BUNDLE" "$ARCHIVE"
+  git remote set-url origin "./$ARCHIVE"
+  rmdir -- "${BUNDLE%/*}"
   git status --short --branch
   git log -1 --format='%H %s'
 )
@@ -69,7 +74,7 @@ ssh gpu-158
     *) exit 2 ;;
   esac
   EXP="$PROJECTS/Three_trend_no_follower_trend"
-  cd "$EXP/code"
+  cd "$EXP"
   [[ $(git branch --show-current) == ablation/offline-center-no-follower-trend ]]
   [[ -x "$TRAIN_PY" && -z $(git status --porcelain) ]]
   git log -1 --format='%H %s'
@@ -77,8 +82,8 @@ ssh gpu-158
   read -r -p '物理 GPU 编号: ' GPU
   [[ "$GPU" =~ ^[0-9]+$ ]]
   WINDOWS=(twitter-1h twitter-3h hashtag-1d hashtag-3d weibo-30m weibo-1h)
-  mkdir -p "$EXP/runs"
-  QUEUE=$(mktemp -d "$EXP/runs/${SERVER}_gpu${GPU}_$(date +%Y%m%d_%H%M%S)_XXXXXX")
+  mkdir -p "$EXP/outputs/runs"
+  QUEUE=$(mktemp -d "$EXP/outputs/runs/${SERVER}_gpu${GPU}_$(date +%Y%m%d_%H%M%S)_XXXXXX")
   LOG="$QUEUE/queue.log"
   nohup env CUDA_VISIBLE_DEVICES="$GPU" bash tools/launch_no_follower_trend.sh \
     "$PROJECTS" "$TRAIN_PY" "$QUEUE" "${WINDOWS[@]}" > "$LOG" 2>&1 < /dev/null &
