@@ -216,7 +216,9 @@ class OfflineCenterModelTests(unittest.TestCase):
         from torch_geometric.data import Data
         from data_processing.follower_bins import prepare_records as prepare_followers
         from tools import compare_prior_inference, train_trends
-        from training.engine import dataset
+        from training.config import OBSERVED_ONLY_FUSION, ObjectiveWeights, model_config
+        from training.engine import (build_model, dataset, fixed_prior_noise, initialize_on_training,
+                                     loader, prepare_inputs, seed_all, train_forward)
 
         def run(entry, args):
             with patch.object(sys, 'argv', [entry.__file__, *map(str, args)]), redirect_stdout(io.StringIO()):
@@ -226,7 +228,7 @@ class OfflineCenterModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / 'data', prefix='offline_center_smoke_') as folder:
             data = Path(folder)
             raw_path, global_path, follower_path, target_path = (data / name for name in
-                ('datasets.pkl', 'global_3600.pkl', 'follower_to3600_l6_v1.pkl', 'future_to3600_tp259200_k16_v1.pkl'))
+                ('datasets.pkl', 'global_3600.pkl', 'follower_to3600_l6_v1.pkl', 'future_to3600_tp259200_k7_v1.pkl'))
             ids = {'train': ['1', '2', '3', '4'], 'valid': ['5', '6'], 'test': ['7', '8']}
             raw = ({cid: [[cid, 'u', '', 'root', [], []],
                           [cid, 'u', cid + 'a', 'u', 500, 'post', [], []],
@@ -237,14 +239,14 @@ class OfflineCenterModelTests(unittest.TestCase):
             followers = prepare_followers(raw, 3600, user_schema='weibo')
             followers['source'] = source
             dump(follower_path, followers)
-            dump(target_path, prepare_records(raw[0], source, 3600, 259200, 16))
+            dump(target_path, prepare_records(raw[0], source, 3600, 259200, 7))
             dump(global_path, ([], {}, {cid: [int(cid), 1, split] for split in SPLITS for cid in ids[split]}, 1))
             for split, stem in SPLIT_FILES.items():
                 reverse = list(reversed(ids[split]))
                 dump(data / f'{stem}_3600.pkl',
                      [{'cascade_id': cid, 'events': raw[0][cid][:2], 'label': 1} for cid in reverse])
-                vectors = np.array([[float(cid)] * 16 for cid in reverse], dtype=np.float64)
-                dump(data / f'{stem}_t3600_center16_top30_maxseq100.pkl', vectors)
+                vectors = np.array([[float(cid)] * 7 for cid in reverse], dtype=np.float64)
+                dump(data / f'{stem}_t3600_center7_top30_maxseq100.pkl', vectors)
                 parts = [[] for _ in range(9)] + [1, 1, []]
                 for cid in ids[split]:
                     offsets = [[0.] * 40, [float(cid) / 100.] * 40]
@@ -267,25 +269,95 @@ class OfflineCenterModelTests(unittest.TestCase):
             args = SimpleNamespace(graph_data=data.name, follower_cache=follower_path, global_cache=global_path,
                                    target_cache=target_path, max_seq=100)
             ds = dataset(args, task, 'valid', retrieval_centers=payload['splits'])
-            self.assertEqual(ds[0][3], [5.] * 16)  # Model cache order is reversed relative to the imported files.
-            self.assertEqual(ds[1][3], [6.] * 16)
+            self.assertEqual(ds[0][3], [5.] * 7)  # Model cache order is reversed relative to the imported files.
+            self.assertEqual(ds[1][3], [6.] * 7)
+
+            device = torch.device('cpu')
+            train_ds = dataset(args, task, 'train', retrieval_centers=payload['splits'])
+            batch = next(iter(loader(train_ds, batch_size=2)))
+            self.assertEqual(batch['raw_cascade_ids'], ids['train'][:2])
+            inputs = prepare_inputs(batch, 'variational', device)
+            full_fusion = 'observed-follower'
+            seed_all(7)
+            full = build_model('variational', task, device, fusion=full_fusion, retrieval_center_enabled=True)
+            full_rng = torch.get_rng_state()
+            seed_all(7)
+            reduced = build_model('variational', task, device, fusion=OBSERVED_ONLY_FUSION,
+                                  retrieval_center_enabled=True)
+            torch.testing.assert_close(torch.get_rng_state(), full_rng, rtol=0, atol=0)
+            full_params = dict(full.named_parameters())
+            reduced_params = dict(reduced.named_parameters())
+            self.assertTrue(any(name.startswith('encoder.fusion.follower.') for name in full_params))
+            self.assertTrue(any(name.startswith('encoder.fusion.gate.') for name in full_params))
+            removed = {name for name in full_params if name.startswith(('encoder.fusion.follower.', 'encoder.fusion.gate.'))}
+            self.assertEqual(full_params.keys() - reduced_params.keys(), removed)
+            self.assertEqual(reduced_params.keys() - full_params.keys(), set())
+            for name, parameter in reduced_params.items():
+                torch.testing.assert_close(parameter, full_params[name], rtol=0, atol=0)
+
+            for model in (full, reduced):
+                initialize_on_training(model, 'variational', train_ds, device)
+                model.eval()
+                model.head.record_finite_decreases = True
+            noise = fixed_prior_noise(batch['raw_cascade_ids'], reduced.head.latent_hidden, 7, device)
+            with torch.no_grad():
+                full_out = full.predict(**inputs, noise=noise)
+                prediction = reduced.predict(**inputs, noise=noise)
+                expected = torch.nn.functional.gelu(full.encoder.fusion.observed(torch.cat(
+                    (full_out['h_obs'], torch.log1p(full_out['interval_integrals'].clamp_min(0))), dim=-1)))
+                torch.testing.assert_close(prediction['condition'], expected, rtol=0, atol=0)
+                changed_fans = {**batch, 'fans_x': batch['fans_x'] + 100,
+                                'fans_valid': ~batch['fans_valid'], 'fans_observed': ~batch['fans_observed']}
+                changed_inputs = prepare_inputs(changed_fans, 'variational', device)
+                for key in ('observed_curve', 'observed_valid', 'retrieval_center'):
+                    torch.testing.assert_close(changed_inputs[key], inputs[key], rtol=0, atol=0)
+                repeated = reduced.predict(**changed_inputs, noise=noise)
+                for key in ('condition', 'popularity'):
+                    torch.testing.assert_close(prediction[key], repeated[key], rtol=0, atol=0)
+            for model in (full, reduced):
+                with patch.object(model, 'variational_terms', wraps=model.variational_terms) as forward:
+                    _, losses = train_forward(model, 'variational', batch, device, ObjectiveWeights(tpp_beta=.13),
+                                              prior_noise=noise, posterior_noise=noise)
+                for key in ('observed_curve', 'observed_valid', 'retrieval_center'):
+                    torch.testing.assert_close(forward.call_args.kwargs[key], inputs[key], rtol=0, atol=0)
+                torch.testing.assert_close(forward.call_args.kwargs['target_bins'], batch['targets']['future_bin_counts'])
+                self.assertEqual(forward.call_args.kwargs['observed_reposts'].tolist(), [1, 1])
+                self.assertEqual(losses['tpp_event_count'].item(), 4)
+                self.assertTrue(all(torch.isfinite(value) for value in losses.values()))
+                losses['objective'].backward()
+                self.assertGreater(model.retrieval_projection.weight.grad.abs().sum().item(), 0)
 
             base = ['--graph-data', data.name, '--follower-cache', follower_path, '--global-cache', global_path,
-                    '--target-cache', target_path, '--future-bins', 16, '--batch-size', 2, '--device', 'cpu',
+                    '--target-cache', target_path, '--future-bins', 7, '--batch-size', 2, '--device', 'cpu',
                     '--log-every', 0]
             live = [*base, '--retrieval-center-cache', center_path]
             train_flags = ['--fusion', 'observed-follower', '--tpp-beta', '.13']
             active = data / 'run'
             run(train_trends, [*live, *train_flags, '--epochs', 1, '--output', active])
             best = torch.load(active / 'best.pth', map_location='cpu', weights_only=True)
-            self.assertTrue(best['model_config']['retrieval_center_enabled'])
+            expected_config = model_config('variational', task, fusion=OBSERVED_ONLY_FUSION,
+                                           retrieval_center_enabled=True)
+            self.assertEqual(best['model_config'], expected_config)
+            original = json.loads((active / 'run_config.json').read_text(encoding='utf-8'))
+            self.assertEqual(original['model_config'], expected_config)
+            self.assertEqual(original['data_identity'], best['data_identity'])
             self.assertGreater(best['state_dict']['retrieval_projection.weight'].abs().sum().item(), 0)
             prior = ['--strategy', 'fixed_single', '--checkpoint', active / 'best.pth']
             run(compare_prior_inference, [*live, *prior, '--output', data / 'evaluation'])
-            run(train_trends, [*live, *train_flags, '--resume', active / 'last.pth', '--epochs', 2])
+            prior_report = json.loads((data / 'evaluation' / 'report.json').read_text(encoding='utf-8'))
+            self.assertEqual(prior_report['model_config'], expected_config)
+            self.assertTrue(prior_report['baseline_check']['passed'])
+            run(train_trends, [*live, '--tpp-beta', '.13', '--resume', active / 'last.pth', '--epochs', 2])
             report = json.loads((active / 'report.json').read_text(encoding='utf-8'))
+            self.assertEqual(report['model_config'], expected_config)
             self.assertEqual(report['completed_epochs'], 2)
             self.assertEqual(report['test']['cascades'], 2)
+            full_checkpoint = data / 'full.pth'
+            torch.save({**best, 'model_config': model_config('variational', task, fusion=full_fusion,
+                                                            retrieval_center_enabled=True),
+                        'state_dict': full.state_dict()}, full_checkpoint)
+            with self.assertRaisesRegex(ValueError, 'Resume model config differs'):
+                run(train_trends, [*live, *train_flags, '--resume', full_checkpoint, '--epochs', 3])
             with self.assertRaisesRegex(ValueError, 'Checkpoint retrieval setting'):
                 run(compare_prior_inference, [*base, *prior, '--output', data / 'missing'])
             changed = data / 'changed.json'

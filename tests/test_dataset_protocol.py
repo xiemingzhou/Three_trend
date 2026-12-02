@@ -451,7 +451,7 @@ class DatasetProtocolTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'output exists'):
                 worker.train(args, dataset_config('weibo'), 'fixed', task)
 
-    def test_hashtag_launch_selects_observed_follower_fusion(self):
+    def test_hashtag_launch_uses_branch_fusion_without_new_flags(self):
         config = dataset_config('hashtag')
         task = task_config(config, 86400, 2419200)
         with tempfile.TemporaryDirectory() as tmp:
@@ -461,16 +461,16 @@ class DatasetProtocolTests(unittest.TestCase):
                              output_data=folder / 'data', observation=86400, prediction=2419200, device='cuda:0')
             record = {'commit': 'fixed', 'cache_files': {}, 'split_identity_sha256': 'split'}
             worker.write(validation, {**record, 'status': 'PASS', 'real_prior_forward': True,
-                                      'dataset': 'hashtag', 'task_config': task, 'fusion': worker.HASHTAG_FUSION})
+                                      'dataset': 'hashtag', 'task_config': task, 'fusion': worker.OBSERVED_ONLY_FUSION})
             with mock.patch.object(worker, 'prepared', return_value=(record, {})), \
                     mock.patch.object(worker, 'confirmed_environment', return_value={}), \
                     mock.patch.object(worker, 'graph_name', return_value='hashtag'), \
                     mock.patch.object(worker.subprocess, 'run') as child:
                 worker.train(args, config, 'fixed', task)
-            self.assertEqual(child.call_args.args[0][-2:], ['--fusion', 'observed-follower'])
+            self.assertNotIn('--fusion', child.call_args.args[0])
 
     def test_summary_checks_ids_recipe_and_preserves_original_run(self):
-        from training.config import model_config
+        from training.config import OBSERVED_ONLY_FUSION, model_config
         raw = raw_fixture()
         frozen = frozen_splits(raw[0])
         target = prepare_targets(raw[0], SOURCE, 1800, 86400)
@@ -485,7 +485,8 @@ class DatasetProtocolTests(unittest.TestCase):
             files = {'global': {'sha256': 'b' * 64, 'bytes': 123}}
             report = {'status': 'COMPLETE', 'test': {'cascades': len(rows)}, 'commit': 'fixed', 'source': SOURCE,
                 'task_config': task, 'data_identity': files, 'best_epoch': 0, 'best_validation_pop': .5,
-                'test_used_for_selection': False, 'model_config': model_config('variational', task),
+                'test_used_for_selection': False,
+                'model_config': model_config('variational', task, fusion=OBSERVED_ONLY_FUSION),
                 'objective_weights': {'kl_beta': .4, 'mse_beta': .5},
                 'training_config': {'batch_size': 64, 'lr': .001, 'weight_decay': 1e-6, 'clip_norm': 5.,
                                     'patience': 10, 'seed': 7, 'max_seq': 100}}

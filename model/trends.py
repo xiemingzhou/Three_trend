@@ -116,6 +116,31 @@ class ThreeTrendEncoder(GraphObservedEncoder):
                                          fans_valid, fans_observed)}
 
 
+class ObservedOnlyProjection(nn.Module):
+    kind = 'observed-only'
+
+    def __init__(self, reference):
+        super().__init__()
+        self.intervals = reference.intervals
+        self.observed = reference.observed
+
+    def forward(self, h_obs, interval_integrals):
+        return _project_observed(self.observed, h_obs, interval_integrals,
+                                 (h_obs.size(0), self.intervals))
+
+
+class ObservedOnlyEncoder(ThreeTrendEncoder):
+    def __init__(self, backbone, hidden=64):
+        # Reuse the full model's ConCat projection initialization and RNG stream.
+        super().__init__(backbone, hidden)
+        self.fusion = ObservedOnlyProjection(self.fusion)
+
+    def forward(self, *args, fans_x=None, fans_valid=None, fans_observed=None, **kwargs):
+        encoded = self.backbone.encode_observed(*args, **kwargs)
+        condition = self.fusion(encoded['h_obs'], encoded['interval_integrals'])
+        return {**encoded, 'condition': condition}
+
+
 def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
                         fusion_hidden=64, include_follower=False, attribute_graph_direction='bidirectional',
                         observed_otreg_strength=0.1, fusion='three-way'):
@@ -126,16 +151,20 @@ def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
     if (isinstance(observed_otreg_strength, bool) or not isinstance(observed_otreg_strength, numbers.Real)
             or not math.isfinite(observed_otreg_strength) or observed_otreg_strength < 0):
         raise ValueError('Observed ODE regularization must be finite and nonnegative')
-    if fusion not in (ThreeTrendFusion.kind, ObservedFollowerFusion.kind):
+    if fusion not in (ThreeTrendFusion.kind, ObservedFollowerFusion.kind, ObservedOnlyProjection.kind):
         raise ValueError('Unknown fusion type')
     if fusion == ObservedFollowerFusion.kind and not include_follower:
         raise ValueError('Observed-follower fusion requires the follower branch')
+    if fusion == ObservedOnlyProjection.kind and include_follower:
+        raise ValueError('Observed-only projection excludes the follower branch')
     temporal = NeuralPointProcess(cond_dim=2 * x_dim + 2 * y_dim,
                             hidden_dims=[temporal_hidden], cond=True, style='gru',
                             otreg_strength=observed_otreg_strength)
     backbone = MMCas(temporal, SuperGAT(x_dim, x_dim, graph_heads),
                      SuperGAT(x_dim, x_dim, graph_heads), x_dim, y_dim,
                      attribute_graph_direction=attribute_graph_direction)
+    if fusion == ObservedOnlyProjection.kind:
+        return ObservedOnlyEncoder(backbone, hidden=fusion_hidden)
     encoder_cls = ThreeTrendEncoder if include_follower else GraphObservedEncoder
     encoder = encoder_cls(backbone, hidden=fusion_hidden)
     if fusion == ObservedFollowerFusion.kind:

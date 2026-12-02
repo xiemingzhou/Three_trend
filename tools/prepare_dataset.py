@@ -26,9 +26,9 @@ from data_processing.future_labels import (DEFAULT_FUTURE_BINS, FutureLabelIndex
                                            prepare_records as prepare_targets)
 from data_processing.image_preprocessing import read_image_preprocessing
 from data_processing.image_media import CascadeImages
+from training.config import OBSERVED_ONLY_FUSION
 
 WEIBO_DEDUPLICATED_FILE = 'weibo_deduplicated.pkl'
-HASHTAG_FUSION = 'observed-follower'
 
 
 def read(path):
@@ -317,8 +317,7 @@ def validate(args, config, commit, task):
         ds = dataset(ds_args, task, split)
         require(len(ds) == joined[split]['cascades'], 'Actual loader coverage differs')
         del ds
-    fusion_options = {'fusion': HASHTAG_FUSION} if args.dataset == 'hashtag' else {}
-    model = build_model('variational', task, device, **fusion_options)
+    model = build_model('variational', task, device, fusion=OBSERVED_ONLY_FUSION)
     train_ds = dataset(ds_args, task, 'train')
     initialize_on_training(model, 'variational', train_ds, device)
     del train_ds
@@ -344,11 +343,10 @@ def validate(args, config, commit, task):
               'independent_recount': recount, 'all_split_graph_join': joined,
               'real_prior_forward': True, 'forward_batches': checked, 'optimizer_updates': 0,
               'parameters_and_buffers_unchanged': True, 'torch': str(torch.__version__),
+              'fusion': OBSERVED_ONLY_FUSION,
               'gpu': torch.cuda.get_device_name(device), 'environment': runtime}
     if args.dataset == 'weibo':
         result.update(weibo_source_details(record))
-    if fusion_options:
-        result.update(fusion_options)
     write(args.output / 'report.json', result)
     print('VALIDATE_COMPLETE:', args.output / 'report.json', flush=True)
 
@@ -386,6 +384,7 @@ def train(args, config, commit, task):
     require(record['commit'] == commit and validation.get('status') == 'PASS'
             and validation.get('real_prior_forward') is True and validation['commit'] == commit
             and validation['dataset'] == args.dataset and validation['task_config'] == task
+            and validation.get('fusion') == OBSERVED_ONLY_FUSION
             and validation['cache_files'] == record['cache_files']
             and validation['split_identity_sha256'] == record['split_identity_sha256'],
             'Need successful validation of this exact dataset, task, cache and code')
@@ -399,9 +398,6 @@ def train(args, config, commit, task):
                *train_arguments(graph_name(args.output_data), args.output_data, args.output,
                                 args.observation, args.prediction, args.device,
                                 future_bins=task['future_bins'])]
-    if args.dataset == 'hashtag':
-        require(validation.get('fusion') == HASHTAG_FUSION, 'Hashtag validation used a different fusion')
-        command.extend(['--fusion', HASHTAG_FUSION])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     write(Path(str(args.output) + '.environment.json'),
           {**confirmed_environment(), **source_details, 'commit': commit, 'dataset': args.dataset, 'task_config': task,
@@ -421,8 +417,8 @@ def summarize(args, config, commit, task):
             and report.get('test_used_for_selection') is False, 'Training/final test is incomplete or differs')
     from training.config import (ObjectiveWeights, model_config, normalize_model_config,
                                  normalize_objective_weights)
-    fusion_options = {'fusion': HASHTAG_FUSION} if args.dataset == 'hashtag' else {}
-    require(normalize_model_config(report['model_config']) == model_config('variational', task, **fusion_options)
+    require(normalize_model_config(report['model_config']) == model_config('variational', task,
+                                                                          fusion=OBSERVED_ONLY_FUSION)
             and normalize_objective_weights(report['objective_weights']) == ObjectiveWeights().to_dict()
             and report['training_config'] == {'batch_size': 64, 'lr': .001, 'weight_decay': 1e-6,
                 'clip_norm': 5., 'patience': 10, 'seed': 7, 'max_seq': 100},

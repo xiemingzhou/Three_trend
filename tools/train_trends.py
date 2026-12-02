@@ -18,7 +18,7 @@ from model.cumulative_ode import CumulativeODEError, MONOTONICITY_TOLERANCE
 from training.ode_diagnostics import ODEMonotonicityStats, save_ode_failure
 from training.config import (ObjectiveWeights, model_config, normalize_model_config, normalize_objective_weights,
                              DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
-                             DEFAULT_OBSERVED_OTREG_STRENGTH, DEFAULT_FUSION, FUSION_CHOICES)
+                             DEFAULT_OBSERVED_OTREG_STRENGTH, FUSION_CHOICES, OBSERVED_ONLY_FUSION)
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
                               train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
 
@@ -32,8 +32,8 @@ def save_checkpoint(path, payload):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--route', choices=('variational',), default='variational')
-    parser.add_argument('--fusion', choices=FUSION_CHOICES, default=DEFAULT_FUSION,
-                        help='Observed condition fusion (default: %(default)s); use the same value on resume')
+    parser.add_argument('--fusion', choices=FUSION_CHOICES,
+                        help='Accepted for compatibility; this branch always uses the observed-only projection')
     parser.add_argument('--target-cache', type=Path, required=True)
     parser.add_argument('--retrieval-center-cache', type=Path)
     parser.add_argument('--future-bins', type=int, help='Check the target cache bin count when supplied')
@@ -81,7 +81,7 @@ def main():
     resolved_model_config = model_config(args.route, task, future_ode_rtol=args.future_ode_rtol,
                                          future_ode_atol=args.future_ode_atol,
                                          attribute_graph_direction=args.attribute_graph_direction,
-                                         observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion,
+                                         observed_otreg_strength=args.observed_otreg_strength, fusion=OBSERVED_ONLY_FUSION,
                                          retrieval_center_enabled=retrieval_enabled)
     image_record = read_image_preprocessing(Path('data') / args.graph_data, index.source, task, args.max_seq)
     args.image_mode = image_record['image_mode'] if image_record else 'unrecorded'
@@ -113,7 +113,7 @@ def main():
     model = build_model(args.route, task, device, future_ode_rtol=args.future_ode_rtol,
                         future_ode_atol=args.future_ode_atol,
                         attribute_graph_direction=args.attribute_graph_direction,
-                        observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion,
+                        observed_otreg_strength=args.observed_otreg_strength, fusion=OBSERVED_ONLY_FUSION,
                         retrieval_center_enabled=retrieval_enabled)
     model.head.record_finite_decreases = True
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
