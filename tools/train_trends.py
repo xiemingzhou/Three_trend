@@ -18,7 +18,7 @@ from model.cumulative_ode import CumulativeODEError, MONOTONICITY_TOLERANCE
 from training.ode_diagnostics import ODEMonotonicityStats, save_ode_failure
 from training.config import (ObjectiveWeights, model_config, normalize_model_config, normalize_objective_weights,
                              DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
-                             DEFAULT_OBSERVED_OTREG_STRENGTH, DEFAULT_FUSION, FUSION_CHOICES)
+                             GRU_FUSION, GRU_OBSERVATION_ENCODER)
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
                               train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
 
@@ -32,10 +32,10 @@ def save_checkpoint(path, payload):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--route', choices=('variational',), default='variational')
-    parser.add_argument('--fusion', choices=FUSION_CHOICES, default=DEFAULT_FUSION,
-                        help='Observed condition fusion (default: %(default)s); use the same value on resume')
+    parser.add_argument('--fusion', choices=(GRU_FUSION,), default=GRU_FUSION,
+                        help='Fixed GRU and follower condition fusion')
     parser.add_argument('--target-cache', type=Path, required=True)
-    parser.add_argument('--retrieval-center-cache', type=Path)
+    parser.add_argument('--retrieval-center-cache', type=Path, required=True)
     parser.add_argument('--future-bins', type=int, help='Check the target cache bin count when supplied')
     parser.add_argument('--graph-data', default='mmcas_Twitter')
     parser.add_argument('--follower-cache', type=Path, required=True)
@@ -55,8 +55,8 @@ def main():
     parser.add_argument('--log-every', type=int, default=25, help='Training progress interval in batches; 0 disables')
     parser.add_argument('--future-ode-rtol', type=float, default=DEFAULT_FUTURE_ODE_RTOL)
     parser.add_argument('--future-ode-atol', type=float, default=DEFAULT_FUTURE_ODE_ATOL)
-    parser.add_argument('--observed-otreg-strength', type=float, default=DEFAULT_OBSERVED_OTREG_STRENGTH,
-                        help='Observed ConCat ODE energy regularization; legacy default 0.1, MMCas comparison 0.0001')
+    parser.add_argument('--observed-otreg-strength', type=float, default=0.,
+                        help='Observed ODE energy regularization is disabled in this variant')
     parser.add_argument('--attribute-graph-direction', choices=('outward', 'bidirectional'),
                         default=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION)
     for name, value in ObjectiveWeights().to_dict().items():
@@ -65,11 +65,11 @@ def main():
     if (min(args.epochs, args.batch_size, args.max_seq, args.patience) < 1 or args.log_every < 0
             or args.seed < 0 or not math.isfinite(args.lr) or args.lr <= 0
             or not math.isfinite(args.weight_decay) or args.weight_decay < 0
-            or not math.isfinite(args.clip_norm) or args.clip_norm <= 0
-            or not math.isfinite(args.observed_otreg_strength) or args.observed_otreg_strength < 0):
-        parser.error('Require positive counts/lr/clip, nonnegative finite decay/seed/observed regularization')
+            or not math.isfinite(args.clip_norm) or args.clip_norm <= 0):
+        parser.error('Require positive counts/lr/clip, nonnegative finite decay/seed')
+    if args.tpp_beta != 0. or args.observed_otreg_strength != 0.:
+        parser.error('Observation GRU requires --tpp-beta 0 and --observed-otreg-strength 0')
     weights = ObjectiveWeights(**{name: getattr(args, name) for name in ObjectiveWeights().to_dict()})
-    tpp_enabled = weights.tpp_beta > 0
     seed_all(args.seed)
     device = torch.device(args.device)
     with args.target_cache.open('rb') as handle:
@@ -77,12 +77,11 @@ def main():
     task = index.config
     check_future_bins(task, args.future_bins)
     saved = load_training_checkpoint(args.resume, device) if args.resume else None
-    retrieval_enabled = args.retrieval_center_cache is not None
     resolved_model_config = model_config(args.route, task, future_ode_rtol=args.future_ode_rtol,
                                          future_ode_atol=args.future_ode_atol,
                                          attribute_graph_direction=args.attribute_graph_direction,
                                          observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion,
-                                         retrieval_center_enabled=retrieval_enabled)
+                                         retrieval_center_enabled=True, observation_encoder=GRU_OBSERVATION_ENCODER)
     image_record = read_image_preprocessing(Path('data') / args.graph_data, index.source, task, args.max_seq)
     args.image_mode = image_record['image_mode'] if image_record else 'unrecorded'
     # Test fingerprints document input provenance without using test targets for selection.
@@ -96,9 +95,7 @@ def main():
     for key, path in paths.items():
         source = file_source(path)
         identity[key] = {name: source[name] for name in ('sha256', 'bytes')}
-    centers = None
-    if retrieval_enabled:
-        centers, identity[CACHE_IDENTITY_KEY] = load_retrieval_centers(args.retrieval_center_cache, task, identity)
+    centers, identity[CACHE_IDENTITY_KEY] = load_retrieval_centers(args.retrieval_center_cache, task, identity)
     if saved is not None:
         saved_model_config = normalize_model_config(saved['model_config'])
         check_checkpoint_center(saved_model_config, saved['data_identity'], identity)
@@ -114,7 +111,7 @@ def main():
                         future_ode_atol=args.future_ode_atol,
                         attribute_graph_direction=args.attribute_graph_direction,
                         observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion,
-                        retrieval_center_enabled=retrieval_enabled)
+                        retrieval_center_enabled=True, observation_encoder=GRU_OBSERVATION_ENCODER)
     model.head.record_finite_decreases = True
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     generator = torch.Generator().manual_seed(args.seed)
@@ -155,7 +152,7 @@ def main():
                 'data_identity': identity, 'training_config': training_config,
                 'objective_weights': weights.to_dict(), 'commit': commit,
                 'resume': str(args.resume) if args.resume else None, 'device': str(device),
-                'torch': torch.__version__, 'tpp_enabled': tpp_enabled,
+                'torch': torch.__version__, 'tpp_enabled': False,
                 'future_ode_monotonicity': {'finite_decrease': 'record', 'nonfinite': 'abort',
                                             'tolerance': MONOTONICITY_TOLERANCE},
                 'image_mode': args.image_mode, 'image_preprocessing': image_record,
@@ -170,7 +167,6 @@ def main():
         started = time.perf_counter()
         model.train()
         running, seen, steps = {}, 0, 0
-        tpp_nll_sum, tpp_event_count = 0., 0
         ode_monotonicity = {branch: ODEMonotonicityStats(f'train epoch={epoch}', branch)
                             for branch in ('prior', 'posterior')}
         for step, batch in enumerate(train_batches, 1):
@@ -187,10 +183,6 @@ def main():
                     print(f'Could not persist ODE diagnostic: {save_error}', flush=True)
                 raise
             b = len(batch['raw_cascade_ids'])
-            if tpp_enabled:
-                events = int(terms.pop('tpp_event_count'))
-                tpp_nll_sum += terms.pop('tpp_nll') * events
-                tpp_event_count += events
             for name, value in terms.items():
                 running[name] = running.get(name, 0.) + value * b
             seen, steps = seen + b, steps + 1
@@ -206,8 +198,6 @@ def main():
         else:
             stale += 1
         train_metrics = {name: value / seen for name, value in running.items()}
-        if tpp_enabled:
-            train_metrics.update(tpp_nll=tpp_nll_sum / tpp_event_count, tpp_event_count=tpp_event_count)
         row = {'epoch': epoch, 'optimizer_steps': steps, 'train': train_metrics,
                'train_ode_monotonicity': {branch: stats.summary() for branch, stats in ode_monotonicity.items()},
                'validation': validation, 'best_epoch': best_epoch, 'best_validation_pop': best_pop,

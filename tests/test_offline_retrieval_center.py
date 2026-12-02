@@ -158,6 +158,31 @@ class OfflineCenterTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_NEURAL, 'requires NumPy, PyTorch, PyG and torchdiffeq')
 class OfflineCenterModelTests(unittest.TestCase):
+    def test_gru_uses_normalized_times_and_ignores_padded_rows(self):
+        import torch
+        from model.temporal.observation_gru import ObservationGRU
+
+        model = ObservationGRU(3).eval()
+        events = torch.randn(2, 3, 3)
+        times = torch.tensor([[0., .25, .8], [0., 0., 0.]])
+        mask = torch.tensor([[True, True, True], [True, False, False]])
+        with torch.no_grad():
+            state = model(events, times, mask)
+            events[1, 1:] = float('nan')
+            times[1, 1:] = float('nan')
+            torch.testing.assert_close(state, model(events, times, mask), rtol=0, atol=0)
+            for row, length in enumerate((3, 1)):
+                time = times[row, :length]
+                intervals = time.diff(prepend=time[:1])
+                features = torch.cat((events[row, :length], time[:, None], intervals[:, None]), dim=-1)
+                _, last = model.gru(features[None])
+                torch.testing.assert_close(state[row], last[0, 0])
+        self.assertEqual(state.shape, (2, 64))
+        self.assertEqual(model.gru.num_layers, 1)
+        self.assertFalse(model.gru.bidirectional)
+        with self.assertRaisesRegex(ValueError, 'contiguous event prefix'):
+            model(events, times, torch.tensor([[True, False, True], [True, False, False]]))
+
     def test_zero_initialization_and_prior_label_independence(self):
         import torch
         from model.variational_popularity import VariationalPopularityModel
@@ -216,7 +241,8 @@ class OfflineCenterModelTests(unittest.TestCase):
         from torch_geometric.data import Data
         from data_processing.follower_bins import prepare_records as prepare_followers
         from tools import compare_prior_inference, train_trends
-        from training.engine import dataset
+        from training.config import ObjectiveWeights
+        from training.engine import build_model, dataset, loader, seed_all, train_forward
 
         def run(entry, args):
             with patch.object(sys, 'argv', [entry.__file__, *map(str, args)]), redirect_stdout(io.StringIO()):
@@ -226,7 +252,7 @@ class OfflineCenterModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / 'data', prefix='offline_center_smoke_') as folder:
             data = Path(folder)
             raw_path, global_path, follower_path, target_path = (data / name for name in
-                ('datasets.pkl', 'global_3600.pkl', 'follower_to3600_l6_v1.pkl', 'future_to3600_tp259200_k16_v1.pkl'))
+                ('datasets.pkl', 'global_3600.pkl', 'follower_to3600_l6_v1.pkl', 'future_to3600_tp259200_k7_v1.pkl'))
             ids = {'train': ['1', '2', '3', '4'], 'valid': ['5', '6'], 'test': ['7', '8']}
             raw = ({cid: [[cid, 'u', '', 'root', [], []],
                           [cid, 'u', cid + 'a', 'u', 500, 'post', [], []],
@@ -237,14 +263,14 @@ class OfflineCenterModelTests(unittest.TestCase):
             followers = prepare_followers(raw, 3600, user_schema='weibo')
             followers['source'] = source
             dump(follower_path, followers)
-            dump(target_path, prepare_records(raw[0], source, 3600, 259200, 16))
+            dump(target_path, prepare_records(raw[0], source, 3600, 259200, 7))
             dump(global_path, ([], {}, {cid: [int(cid), 1, split] for split in SPLITS for cid in ids[split]}, 1))
             for split, stem in SPLIT_FILES.items():
                 reverse = list(reversed(ids[split]))
                 dump(data / f'{stem}_3600.pkl',
                      [{'cascade_id': cid, 'events': raw[0][cid][:2], 'label': 1} for cid in reverse])
-                vectors = np.array([[float(cid)] * 16 for cid in reverse], dtype=np.float64)
-                dump(data / f'{stem}_t3600_center16_top30_maxseq100.pkl', vectors)
+                vectors = np.array([[float(cid)] * 7 for cid in reverse], dtype=np.float64)
+                dump(data / f'{stem}_t3600_center7_top30_maxseq100.pkl', vectors)
                 parts = [[] for _ in range(9)] + [1, 1, []]
                 for cid in ids[split]:
                     offsets = [[0.] * 40, [float(cid) / 100.] * 40]
@@ -267,23 +293,67 @@ class OfflineCenterModelTests(unittest.TestCase):
             args = SimpleNamespace(graph_data=data.name, follower_cache=follower_path, global_cache=global_path,
                                    target_cache=target_path, max_seq=100)
             ds = dataset(args, task, 'valid', retrieval_centers=payload['splits'])
-            self.assertEqual(ds[0][3], [5.] * 16)  # Model cache order is reversed relative to the imported files.
-            self.assertEqual(ds[1][3], [6.] * 16)
+            self.assertEqual(ds[0][3], [5.] * 7)  # Model cache order is reversed relative to the imported files.
+            self.assertEqual(ds[1][3], [6.] * 7)
+
+            device = torch.device('cpu')
+            model_options = dict(fusion='observed-follower', retrieval_center_enabled=True)
+            seed_all(7)
+            baseline = build_model('variational', task, device, **model_options)
+            baseline_rng = torch.get_rng_state()
+            seed_all(7)
+            gru = build_model('variational', task, device, observation_encoder='gru',
+                              observed_otreg_strength=0., **model_options)
+            torch.testing.assert_close(torch.get_rng_state(), baseline_rng, rtol=0, atol=0)
+            replaced = ('encoder.backbone.temporal_model.', 'encoder.fusion.observed.')
+            reference = {name: parameter for name, parameter in baseline.named_parameters()
+                         if not name.startswith(replaced)}
+            shared = {name: parameter for name, parameter in gru.named_parameters()
+                      if not name.startswith(replaced)}
+            self.assertEqual(shared.keys(), reference.keys())
+            for name, parameter in shared.items():
+                torch.testing.assert_close(parameter, reference[name], rtol=0, atol=0)
+            self.assertIsNone(gru.encoder.fusion.observed)
+            temporal = gru.encoder.backbone.temporal_model
+            self.assertFalse(hasattr(temporal, 'ode_solver'))
+            self.assertFalse(hasattr(temporal, 'logprob'))
+            train_ds = dataset(args, task, 'train', retrieval_centers=payload['splits'])
+            batch = next(iter(loader(train_ds, batch_size=2)))
+            gru.head.record_finite_decreases = True
+            generated, losses = train_forward(gru.eval(), 'variational', batch, device, ObjectiveWeights())
+            self.assertEqual(generated['h_obs'].shape, (2, 64))
+            self.assertEqual(generated['gate_weights'].shape, (2, 2))
+            self.assertNotIn('interval_integrals', generated)
+            self.assertNotIn('unvalidated_loglik', generated)
+            self.assertNotIn('tpp_nll', losses)
+            self.assertTrue(all(torch.isfinite(loss) for loss in losses.values()))
+            losses['objective'].backward()
+            self.assertGreater(temporal.gru.weight_ih_l0.grad.abs().sum().item(), 0)
+            self.assertGreater(gru.retrieval_projection.weight.grad.abs().sum().item(), 0)
 
             base = ['--graph-data', data.name, '--follower-cache', follower_path, '--global-cache', global_path,
-                    '--target-cache', target_path, '--future-bins', 16, '--batch-size', 2, '--device', 'cpu',
+                    '--target-cache', target_path, '--future-bins', 7, '--batch-size', 2, '--device', 'cpu',
                     '--log-every', 0]
             live = [*base, '--retrieval-center-cache', center_path]
-            train_flags = ['--fusion', 'observed-follower', '--tpp-beta', '.13']
+            train_flags = ['--fusion', 'observed-follower', '--tpp-beta', '0', '--observed-otreg-strength', '0']
             active = data / 'run'
             run(train_trends, [*live, *train_flags, '--epochs', 1, '--output', active])
             best = torch.load(active / 'best.pth', map_location='cpu', weights_only=True)
+            self.assertEqual(best['model_config']['observation_encoder'], 'gru')
+            self.assertEqual(best['model_config']['observed_otreg_strength'], 0.)
             self.assertTrue(best['model_config']['retrieval_center_enabled'])
+            self.assertEqual(best['objective_weights']['tpp_beta'], 0.)
             self.assertGreater(best['state_dict']['retrieval_projection.weight'].abs().sum().item(), 0)
             prior = ['--strategy', 'fixed_single', '--checkpoint', active / 'best.pth']
             run(compare_prior_inference, [*live, *prior, '--output', data / 'evaluation'])
+            evaluation = json.loads((data / 'evaluation' / 'report.json').read_text(encoding='utf-8'))
+            self.assertTrue(evaluation['baseline_check']['passed'])
+            self.assertEqual(evaluation['model_config'], best['model_config'])
             run(train_trends, [*live, *train_flags, '--resume', active / 'last.pth', '--epochs', 2])
             report = json.loads((active / 'report.json').read_text(encoding='utf-8'))
+            self.assertEqual(report['model_config'], best['model_config'])
+            self.assertEqual(report['data_identity'], best['data_identity'])
+            self.assertFalse(report['tpp_enabled'])
             self.assertEqual(report['completed_epochs'], 2)
             self.assertEqual(report['test']['cascades'], 2)
             with self.assertRaisesRegex(ValueError, 'Checkpoint retrieval setting'):

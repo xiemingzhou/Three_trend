@@ -68,6 +68,7 @@ class ObservedFollowerFusion(nn.Module):
         self.observed = reference.observed
         self.follower = reference.follower
         hidden = self.observed.out_features
+        self.condition_hidden = hidden
         # Keep the same initial parameters for both retained branches and the
         # same RNG stream for the rest of the model as in the three-way run.
         with torch.random.fork_rng(devices=[]):
@@ -78,8 +79,10 @@ class ObservedFollowerFusion(nn.Module):
 
     def forward(self, graph_z, h_obs, interval_integrals, fans_x, fans_valid, fans_observed):
         # graph_z is accepted by the shared encoder interface.
-        o = _project_observed(self.observed, h_obs, interval_integrals,
-                              (h_obs.size(0), self.intervals))
+        o = h_obs
+        if self.observed is not None:
+            o = _project_observed(self.observed, h_obs, interval_integrals,
+                                  (h_obs.size(0), self.intervals))
         f = self.follower(fans_x, fans_valid, fans_observed)
         weights = self.gate(torch.cat((o, f), -1)).softmax(-1)
         condition = (torch.stack((o, f), dim=1) * weights[..., None]).sum(1)
@@ -112,17 +115,18 @@ class ThreeTrendEncoder(GraphObservedEncoder):
     def forward(self, *args, fans_x, fans_valid, fans_observed, **kwargs):
         encoded = self.backbone.encode_observed(*args, **kwargs)
         return {**encoded, **self.fusion(encoded['graph_z'], encoded['h_obs'],
-                                         encoded['interval_integrals'], fans_x,
+                                         encoded.get('interval_integrals'), fans_x,
                                          fans_valid, fans_observed)}
 
 
 def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
                         fusion_hidden=64, include_follower=False, attribute_graph_direction='bidirectional',
-                        observed_otreg_strength=0.1, fusion='three-way'):
-    """Build the upper path with ConCat and explicit attribute edge direction."""
+                        observed_otreg_strength=0.1, fusion='three-way', observation_encoder='concat'):
+    """Build the graph/event upper path and choose its observation encoder."""
     from .spatiotemporal import MMCas
     from .gnn.gcn import SuperGAT
     from .temporal.concat_neural import NeuralPointProcess
+    from .temporal.observation_gru import ObservationGRU
     if (isinstance(observed_otreg_strength, bool) or not isinstance(observed_otreg_strength, numbers.Real)
             or not math.isfinite(observed_otreg_strength) or observed_otreg_strength < 0):
         raise ValueError('Observed ODE regularization must be finite and nonnegative')
@@ -130,6 +134,11 @@ def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
         raise ValueError('Unknown fusion type')
     if fusion == ObservedFollowerFusion.kind and not include_follower:
         raise ValueError('Observed-follower fusion requires the follower branch')
+    if observation_encoder not in ('concat', ObservationGRU.kind):
+        raise ValueError('Unknown observation encoder')
+    if observation_encoder == ObservationGRU.kind and (
+            fusion != ObservedFollowerFusion.kind or temporal_hidden != fusion_hidden or observed_otreg_strength != 0):
+        raise ValueError('Observation GRU requires matching two-way dimensions and zero observed ODE regularization')
     temporal = NeuralPointProcess(cond_dim=2 * x_dim + 2 * y_dim,
                             hidden_dims=[temporal_hidden], cond=True, style='gru',
                             otreg_strength=observed_otreg_strength)
@@ -140,4 +149,10 @@ def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
     encoder = encoder_cls(backbone, hidden=fusion_hidden)
     if fusion == ObservedFollowerFusion.kind:
         encoder.fusion = ObservedFollowerFusion(encoder.fusion)
+    if observation_encoder == ObservationGRU.kind:
+        # Consume the reference initializations above, then replace their modules.
+        # This keeps the shared graph, follower, gate and Future initialization paired.
+        with torch.random.fork_rng(devices=[]):
+            backbone.temporal_model = ObservationGRU(2 * x_dim + 2 * y_dim, temporal_hidden)
+        encoder.fusion.observed = None
     return encoder

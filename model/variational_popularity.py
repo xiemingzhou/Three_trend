@@ -175,9 +175,12 @@ class VariationalPopularityModel(nn.Module):
                  latent_hidden=64, heads=2, rtol=1e-5, atol=1e-7, *, retrieval_center_enabled=False):
         super().__init__()
         self.encoder = encoder
+        condition_hidden = getattr(encoder.fusion, 'condition_hidden', None)
+        if condition_hidden is None:
+            condition_hidden = encoder.fusion.observed.out_features
         self.head = VariationalPopularityHead(
             future_bins, future_edges, observation_fraction,
-            encoder.fusion.observed.out_features, latent_hidden, heads, rtol, atol)
+            condition_hidden, latent_hidden, heads, rtol, atol)
         self.retrieval_projection = None
         if retrieval_center_enabled:
             # Preserve the base model's RNG sequence for controlled ablations.

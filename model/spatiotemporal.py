@@ -9,6 +9,7 @@ import torch.nn as nn
 from sklearn.preprocessing import StandardScaler
 import numpy as np
 from torch_geometric.data import Data, Batch
+from .temporal.observation_gru import ObservationGRU
 
 
 class UserAttributesModel_final(nn.Module):
@@ -284,6 +285,9 @@ class MMCas(SpatiotemporalModel):
             cascade_local_data, cascade_global_data, mask, cascade_time_data,
             cascade_user_data, cascade_text_data, cascade_image_data, mask_image_data,
             cascade_label_data, cascade_id_data, cascade_pyG_data, t0, t1)
+        if isinstance(self.temporal_model, ObservationGRU):
+            return {**encoded, 'h_obs': self.temporal_model(
+                encoded['spatial_events'], cascade_time_data, encoded['node_mask'])}
         temporal_result = self._temporal_logprob(
             cascade_time_data, encoded['spatial_events'], encoded['node_mask'], t0, t1)
         h_obs, integral = temporal_result[:2]

@@ -68,6 +68,7 @@ def main():
     if config != model_config(saved['route'], task, future_ode_rtol=config['rtol'], future_ode_atol=config['atol'],
                               attribute_graph_direction=config['attribute_graph_direction'],
                               observed_otreg_strength=config['observed_otreg_strength'], fusion=config['fusion'],
+                              observation_encoder=config['observation_encoder'],
                               retrieval_center_enabled=config['retrieval_center_enabled']):
         raise ValueError('Unsupported checkpoint model configuration')
     args.max_seq = saved['training_config']['max_seq']
@@ -98,6 +99,7 @@ def main():
     model = build_model(saved['route'], task, device, future_ode_rtol=config['rtol'], future_ode_atol=config['atol'],
                         attribute_graph_direction=config['attribute_graph_direction'],
                         observed_otreg_strength=config['observed_otreg_strength'], fusion=config['fusion'],
+                        observation_encoder=config['observation_encoder'],
                         retrieval_center_enabled=config['retrieval_center_enabled'])
     model.head.record_finite_decreases = any('train_ode_monotonicity' in row for row in saved.get('history', []))
     model.load_state_dict(saved['state_dict'], strict=True)

@@ -15,7 +15,8 @@ from model.utils.future_data import FutureTargetData, future_collate_fn
 from model.utils.observed_curve import collate_observed_curves
 from .config import (CHECKPOINT_SCHEMA, model_config,
                      DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
-                     DEFAULT_OBSERVED_OTREG_STRENGTH, DEFAULT_FUSION)
+                     DEFAULT_OBSERVED_OTREG_STRENGTH, DEFAULT_FUSION, DEFAULT_OBSERVATION_ENCODER,
+                     GRU_OBSERVATION_ENCODER)
 from .metrics import mmcas_metrics
 from .ode_diagnostics import ODEMonotonicityStats
 
@@ -30,12 +31,13 @@ def build_model(route, task, device, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
                 future_ode_atol=DEFAULT_FUTURE_ODE_ATOL,
                 attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                 observed_otreg_strength=DEFAULT_OBSERVED_OTREG_STRENGTH,
-                fusion=DEFAULT_FUSION, retrieval_center_enabled=False):
+                fusion=DEFAULT_FUSION, retrieval_center_enabled=False,
+                observation_encoder=DEFAULT_OBSERVATION_ENCODER):
     return build_variational_popularity_model(**model_config(route, task,
         future_ode_rtol=future_ode_rtol, future_ode_atol=future_ode_atol,
         attribute_graph_direction=attribute_graph_direction,
         observed_otreg_strength=observed_otreg_strength, fusion=fusion,
-        retrieval_center_enabled=retrieval_center_enabled)).to(device)
+        retrieval_center_enabled=retrieval_center_enabled, observation_encoder=observation_encoder)).to(device)
 
 
 def dataset(args, task, split, *, retrieval_centers=None):
@@ -80,6 +82,10 @@ def prepare_inputs(batch, route, device):
 
 def initialize_on_training(model, route, ds, device):
     """Initialize inherited ActNorm on observed TRAIN data, never val/test."""
+    backbone = getattr(model.encoder, 'backbone', model.encoder)
+    temporal = getattr(backbone, 'temporal_model', None)
+    if getattr(temporal, 'kind', None) == GRU_OBSERVATION_ENCODER:
+        return
     mode = model.training
     model.eval()
     batch = future_collate_fn([ds[i] for i in range(min(2, len(ds)))])
@@ -203,14 +209,17 @@ def checkpoint_payload(model, optimizer, route, task, source, weights, generator
     backbone = getattr(model.encoder, 'backbone', model.encoder)
     graph_direction = getattr(backbone, 'attribute_graph_direction', DEFAULT_ATTRIBUTE_GRAPH_DIRECTION)
     temporal = getattr(backbone, 'temporal_model', None)
+    encoder = getattr(temporal, 'kind', DEFAULT_OBSERVATION_ENCODER)
     solver = getattr(temporal, 'ode_solver', None)
-    strength = getattr(solver, 'energy_regularization', DEFAULT_OBSERVED_OTREG_STRENGTH)
+    default_strength = 0. if encoder == GRU_OBSERVATION_ENCODER else DEFAULT_OBSERVED_OTREG_STRENGTH
+    strength = getattr(solver, 'energy_regularization', default_strength)
     fusion = getattr(model.encoder.fusion, 'kind', DEFAULT_FUSION)
     return {'checkpoint_schema': CHECKPOINT_SCHEMA, 'route': route,
             'model_config': model_config(route, task, future_ode_rtol=model.head.rtol,
                                          future_ode_atol=model.head.atol,
                                          attribute_graph_direction=graph_direction,
                                          observed_otreg_strength=strength, fusion=fusion,
+                                         observation_encoder=encoder,
                                          retrieval_center_enabled=model.retrieval_projection is not None),
             'task_config': task, 'source': source,
             'objective_weights': weights.to_dict(), 'state_dict': model.state_dict(),
