@@ -13,6 +13,7 @@ from data_processing.future_labels import FutureLabelIndex, file_source, check_f
 from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
 from data_processing.retrieval_center import CACHE_IDENTITY_KEY, check_checkpoint_center, load_retrieval_centers
 from training.config import model_config, normalize_model_config
+from training.content_experiment import GROUP, add_content_arguments, bind_content_caches, describe_encoders
 
 
 def check_identity(saved_identity, actual_identity):
@@ -29,6 +30,7 @@ def main():
     parser.add_argument('--follower-cache', type=Path, required=True)
     parser.add_argument('--target-cache', type=Path, required=True)
     parser.add_argument('--retrieval-center-cache', type=Path)
+    add_content_arguments(parser)
     parser.add_argument('--future-bins', type=int, help='Check the target cache bin count when supplied')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--batch-size', type=int, help='Defaults to the checkpoint training batch size')
@@ -45,6 +47,8 @@ def main():
         parser.error('Require positive batch size/tolerance and nonnegative log interval')
     if args.split == 'test' and args.strategy == 'all':
         parser.error('Select one strategy using validation before evaluating test')
+    if args.retrieval_center_cache is None:
+        parser.error('This encoder comparison requires --retrieval-center-cache')
     if args.output.exists():
         parser.error('Output already exists; use a fresh directory')
 
@@ -65,10 +69,10 @@ def main():
     if task != saved['task_config']:
         raise ValueError('Checkpoint and target time/count configurations differ')
     config = normalize_model_config(saved['model_config'])
-    if config != model_config(saved['route'], task, future_ode_rtol=config['rtol'], future_ode_atol=config['atol'],
+    if config.get('encoder_group') != GROUP or config != model_config(saved['route'], task, future_ode_rtol=config['rtol'], future_ode_atol=config['atol'],
                               attribute_graph_direction=config['attribute_graph_direction'],
                               observed_otreg_strength=config['observed_otreg_strength'], fusion=config['fusion'],
-                              retrieval_center_enabled=config['retrieval_center_enabled']):
+                              retrieval_center_enabled=config['retrieval_center_enabled'], encoder_group=GROUP):
         raise ValueError('Unsupported checkpoint model configuration')
     args.max_seq = saved['training_config']['max_seq']
     args.batch_size = args.batch_size or saved['training_config']['batch_size']
@@ -92,13 +96,14 @@ def main():
         centers, actual_identity[CACHE_IDENTITY_KEY] = load_retrieval_centers(
             args.retrieval_center_cache, task, actual_identity)
     check_checkpoint_center(config, saved['data_identity'], actual_identity)
+    content = bind_content_caches(args, task, actual_identity, splits=(args.split,))
     check_identity(saved['data_identity'], actual_identity)
 
     seed_all(seed)
     model = build_model(saved['route'], task, device, future_ode_rtol=config['rtol'], future_ode_atol=config['atol'],
                         attribute_graph_direction=config['attribute_graph_direction'],
                         observed_otreg_strength=config['observed_otreg_strength'], fusion=config['fusion'],
-                        retrieval_center_enabled=config['retrieval_center_enabled'])
+                        retrieval_center_enabled=config['retrieval_center_enabled'], encoder_group=GROUP)
     model.head.record_finite_decreases = any('train_ode_monotonicity' in row for row in saved.get('history', []))
     model.load_state_dict(saved['state_dict'], strict=True)
     ds = dataset(args, task, args.split, retrieval_centers=centers)
@@ -140,6 +145,8 @@ def main():
               'checkpoint': {**file_source(args.checkpoint), 'epoch': saved['epoch'], 'commit': saved.get('commit')},
               'commit': commit, 'device': str(device), 'torch': str(torch.__version__),
               'model_config': config, 'task_config': task, 'data_identity_checked': actual_identity,
+              'content_features': content,
+              'content_encoders': describe_encoders(args.image_mode, content),
               'image_mode': args.image_mode, 'seed': seed, 'batch_size': args.batch_size,
               'mc_samples': args.samples, 'sample_zero_matches_legacy_fixed_noise': True,
               'metric_bands': ['0', '1-3', '4-7', '8-15', '>=16'],

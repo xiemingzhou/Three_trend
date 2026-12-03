@@ -30,16 +30,21 @@ def build_model(route, task, device, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
                 future_ode_atol=DEFAULT_FUTURE_ODE_ATOL,
                 attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                 observed_otreg_strength=DEFAULT_OBSERVED_OTREG_STRENGTH,
-                fusion=DEFAULT_FUSION, retrieval_center_enabled=False):
-    return build_variational_popularity_model(**model_config(route, task,
+                fusion=DEFAULT_FUSION, retrieval_center_enabled=False, encoder_group=None):
+    config = model_config(route, task,
         future_ode_rtol=future_ode_rtol, future_ode_atol=future_ode_atol,
         attribute_graph_direction=attribute_graph_direction,
         observed_otreg_strength=observed_otreg_strength, fusion=fusion,
-        retrieval_center_enabled=retrieval_center_enabled)).to(device)
+        retrieval_center_enabled=retrieval_center_enabled, encoder_group=encoder_group)
+    config.pop('encoder_group', None)
+    model = build_variational_popularity_model(**config).to(device)
+    model.encoder_group = encoder_group
+    return model
 
 
 def dataset(args, task, split, *, retrieval_centers=None):
-    observed = FollowerCascadeData(SimpleNamespace(data=args.graph_data), args.follower_cache,
+    observed = FollowerCascadeData(SimpleNamespace(data=args.graph_data, feature_caches=getattr(args, 'feature_caches', {})),
+                                  args.follower_cache,
                                   args.global_cache, split=split,
                                   observation_time=f'{task["observation_seconds"]:g}', seq_len=args.max_seq)
     if (getattr(args, 'image_mode', None) == 'disabled'
@@ -211,7 +216,8 @@ def checkpoint_payload(model, optimizer, route, task, source, weights, generator
                                          future_ode_atol=model.head.atol,
                                          attribute_graph_direction=graph_direction,
                                          observed_otreg_strength=strength, fusion=fusion,
-                                         retrieval_center_enabled=model.retrieval_projection is not None),
+                                         retrieval_center_enabled=model.retrieval_projection is not None,
+                                         encoder_group=getattr(model, 'encoder_group', None)),
             'task_config': task, 'source': source,
             'objective_weights': weights.to_dict(), 'state_dict': model.state_dict(),
             'optimizer_state_dict': optimizer.state_dict(), 'device': str(device),
@@ -219,7 +225,8 @@ def checkpoint_payload(model, optimizer, route, task, source, weights, generator
 
 
 def load_training_checkpoint(path, device):
-    saved = torch.load(path, map_location=device, weights_only=True)
+    # AdamW step counters remain on CPU. The model and optimizer place their other tensors.
+    saved = torch.load(path, map_location='cpu', weights_only=True)
     if saved.get('checkpoint_schema') != CHECKPOINT_SCHEMA:
         raise ValueError('Incompatible checkpoint schema: require scalar-popularity training v2')
     return saved

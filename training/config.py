@@ -3,6 +3,8 @@ from dataclasses import asdict, dataclass
 import math
 import numbers
 
+from .content_experiment import COMBINATIONS, image_feature_dim
+
 
 CHECKPOINT_SCHEMA = 'trend_popularity_training_v2'
 DEFAULT_FUTURE_ODE_RTOL = 1e-5
@@ -21,6 +23,11 @@ def normalize_model_config(config):
     enabled = result.setdefault('retrieval_center_enabled', False)
     if not isinstance(enabled, bool) or (enabled and result['fusion'] != 'observed-follower'):
         raise ValueError('Retrieval center requires the observed-follower fusion')
+    if 'encoder_group' in result:
+        group = result['encoder_group']
+        if (group not in COMBINATIONS or not enabled or result['future_bins'] != 7
+                or result.get('image_feature_dim') != image_feature_dim(group)):
+            raise ValueError('Encoder comparison requires its fixed image width, K=7 and offline retrieval')
     direction = result.setdefault('attribute_graph_direction', 'outward')
     if direction not in ('outward', 'bidirectional'):
         raise ValueError('Attribute graph direction must be outward or bidirectional')
@@ -61,10 +68,12 @@ def model_config(route, task, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
                  future_ode_atol=DEFAULT_FUTURE_ODE_ATOL,
                  attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                  observed_otreg_strength=DEFAULT_OBSERVED_OTREG_STRENGTH,
-                 fusion=DEFAULT_FUSION, retrieval_center_enabled=False):
+                 fusion=DEFAULT_FUSION, retrieval_center_enabled=False, encoder_group=None):
     if route != 'variational':
         raise ValueError('Only the variational popularity route is supported')
-    return normalize_model_config({'future_bins': task['future_bins'], 'include_follower': True, 'fusion': fusion,
+    encoder = {} if encoder_group is None else {'encoder_group': encoder_group,
+                                                 'image_feature_dim': image_feature_dim(encoder_group)}
+    return normalize_model_config({**encoder, 'future_bins': task['future_bins'], 'include_follower': True, 'fusion': fusion,
             'attribute_graph_direction': attribute_graph_direction,
             'retrieval_center_enabled': retrieval_center_enabled,
             'observed_otreg_strength': observed_otreg_strength,

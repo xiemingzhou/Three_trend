@@ -67,13 +67,13 @@ class CascadeImages:
     traversal, cross-cascade search, or unconditional root-image substitution.
     """
     def __init__(self, data_dir, cascade_id, events, observation_seconds, max_seq, *, use_images=True,
-                 user_sequence=False):
+                 user_sequence=False, photos_dir=None):
         if (not math.isfinite(observation_seconds) or observation_seconds <= 0
                 or isinstance(max_seq, bool) or not isinstance(max_seq, int) or max_seq < 1):
             raise ValueError('Require positive observation_seconds and integer max_seq')
         if not isinstance(use_images, bool):
             raise ValueError('use_images must be a boolean')
-        photos = Path(data_dir) / 'photos'
+        photos = Path(data_dir) / 'photos' if photos_dir is None else Path(photos_dir)
         cid = str(cascade_id)
         if not events or len(events[0]) != 6 or str(events[0][0]) != cid:
             raise ValueError('Expected matching six-field root')
