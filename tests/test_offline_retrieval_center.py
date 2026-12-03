@@ -210,13 +210,14 @@ class OfflineCenterModelTests(unittest.TestCase):
             self.assertFalse(torch.equal(initial[key], updated[key]))
             torch.testing.assert_close(updated[key], repeated[key], rtol=0, atol=0)
 
-    def test_import_and_formal_cpu_train_eval_resume(self):
+    def test_import_and_formal_cpu_deterministic_train_eval_resume(self):
         import numpy as np
         import torch
         from torch_geometric.data import Data
         from data_processing.follower_bins import prepare_records as prepare_followers
-        from tools import compare_prior_inference, train_trends
-        from training.engine import dataset
+        from tools import evaluate_condition_popularity, train_trends
+        from training.config import DETERMINISTIC_ROUTE
+        from training.engine import build_model, dataset, loader, prepare_inputs
 
         def run(entry, args):
             with patch.object(sys, 'argv', [entry.__file__, *map(str, args)]), redirect_stdout(io.StringIO()):
@@ -226,7 +227,7 @@ class OfflineCenterModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / 'data', prefix='offline_center_smoke_') as folder:
             data = Path(folder)
             raw_path, global_path, follower_path, target_path = (data / name for name in
-                ('datasets.pkl', 'global_3600.pkl', 'follower_to3600_l6_v1.pkl', 'future_to3600_tp259200_k16_v1.pkl'))
+                ('datasets.pkl', 'global_3600.pkl', 'follower_to3600_l6_v1.pkl', 'future_to3600_tp259200_k7_v1.pkl'))
             ids = {'train': ['1', '2', '3', '4'], 'valid': ['5', '6'], 'test': ['7', '8']}
             raw = ({cid: [[cid, 'u', '', 'root', [], []],
                           [cid, 'u', cid + 'a', 'u', 500, 'post', [], []],
@@ -237,14 +238,14 @@ class OfflineCenterModelTests(unittest.TestCase):
             followers = prepare_followers(raw, 3600, user_schema='weibo')
             followers['source'] = source
             dump(follower_path, followers)
-            dump(target_path, prepare_records(raw[0], source, 3600, 259200, 16))
+            dump(target_path, prepare_records(raw[0], source, 3600, 259200, 7))
             dump(global_path, ([], {}, {cid: [int(cid), 1, split] for split in SPLITS for cid in ids[split]}, 1))
             for split, stem in SPLIT_FILES.items():
                 reverse = list(reversed(ids[split]))
                 dump(data / f'{stem}_3600.pkl',
                      [{'cascade_id': cid, 'events': raw[0][cid][:2], 'label': 1} for cid in reverse])
-                vectors = np.array([[float(cid)] * 16 for cid in reverse], dtype=np.float64)
-                dump(data / f'{stem}_t3600_center16_top30_maxseq100.pkl', vectors)
+                vectors = np.array([[float(cid)] * 7 for cid in reverse], dtype=np.float64)
+                dump(data / f'{stem}_t3600_center7_top30_maxseq100.pkl', vectors)
                 parts = [[] for _ in range(9)] + [1, 1, []]
                 for cid in ids[split]:
                     offsets = [[0.] * 40, [float(cid) / 100.] * 40]
@@ -267,32 +268,61 @@ class OfflineCenterModelTests(unittest.TestCase):
             args = SimpleNamespace(graph_data=data.name, follower_cache=follower_path, global_cache=global_path,
                                    target_cache=target_path, max_seq=100)
             ds = dataset(args, task, 'valid', retrieval_centers=payload['splits'])
-            self.assertEqual(ds[0][3], [5.] * 16)  # Model cache order is reversed relative to the imported files.
-            self.assertEqual(ds[1][3], [6.] * 16)
+            self.assertEqual(ds[0][3], [5.] * 7)  # Model cache order is reversed relative to the imported files.
+            self.assertEqual(ds[1][3], [6.] * 7)
+            device = torch.device('cpu')
+            model = build_model(DETERMINISTIC_ROUTE, task, device)
+            self.assertEqual(model.encoder.fusion.kind, 'observed-follower')
+            self.assertEqual(model.encoder.backbone.temporal_model.ode_solver.energy_regularization, .1)
+            self.assertFalse(hasattr(model, 'retrieval_projection'))
+            direct = next(iter(loader(dataset(args, task, 'valid'), 2, route=DETERMINISTIC_ROUTE)))
+            self.assertEqual(direct['targets'].keys(), {'future_increment'})
+            inputs = prepare_inputs(direct, DETERMINISTIC_ROUTE, device)
+            self.assertFalse({'observed_curve', 'observed_valid', 'retrieval_center', 'target_bins'} & inputs.keys())
+            for key in ('target_bins', 'future_bin_counts', 'observed_curve', 'retrieval_center'):
+                with self.subTest(key=key), self.assertRaisesRegex(TypeError, 'only the two-way encoder inputs'):
+                    model.predict(**inputs, **{key: object()})
 
             base = ['--graph-data', data.name, '--follower-cache', follower_path, '--global-cache', global_path,
-                    '--target-cache', target_path, '--future-bins', 16, '--batch-size', 2, '--device', 'cpu',
-                    '--log-every', 0]
-            live = [*base, '--retrieval-center-cache', center_path]
-            train_flags = ['--fusion', 'observed-follower', '--tpp-beta', '.13']
+                    '--target-cache', target_path, '--future-bins', 7, '--device', 'cpu']
+            train_flags = ['--fusion', 'observed-follower', '--tpp-beta', '.13', '--batch-size', 2, '--log-every', 0]
             active = data / 'run'
-            run(train_trends, [*live, *train_flags, '--epochs', 1, '--output', active])
+            with patch('training.engine.collate_observed_curves', side_effect=AssertionError), \
+                    patch('training.engine.fixed_prior_noise', side_effect=AssertionError), \
+                    patch('training.engine.build_variational_popularity_model', side_effect=AssertionError):
+                run(train_trends, [*base, *train_flags, '--route', 'variational', '--epochs', 1, '--output', active])
+                run(train_trends, [*base, *train_flags, '--resume', active / 'last.pth', '--epochs', 2])
+                for split in ('valid', 'test'):
+                    run(evaluate_condition_popularity, [*base, '--checkpoint', active / 'best.pth', '--split', split,
+                                                       '--output', data / f'evaluation_{split}'])
             best = torch.load(active / 'best.pth', map_location='cpu', weights_only=True)
-            self.assertTrue(best['model_config']['retrieval_center_enabled'])
-            self.assertGreater(best['state_dict']['retrieval_projection.weight'].abs().sum().item(), 0)
-            prior = ['--strategy', 'fixed_single', '--checkpoint', active / 'best.pth']
-            run(compare_prior_inference, [*live, *prior, '--output', data / 'evaluation'])
-            run(train_trends, [*live, *train_flags, '--resume', active / 'last.pth', '--epochs', 2])
+            self.assertEqual(best['route'], DETERMINISTIC_ROUTE)
+            self.assertFalse(best['model_config']['retrieval_center_enabled'])
+            self.assertFalse(best['model_config']['future_enabled'])
+            self.assertEqual(best['model_config']['condition_head_widths'], [64, 128, 64, 1])
+            self.assertNotIn('retrieval_center', best['data_identity'])
+            self.assertEqual(tuple(best['state_dict']['head.linear1.weight'].shape), (128, 64))
+            self.assertEqual(tuple(best['state_dict']['head.linear2.weight'].shape), (64, 128))
+            self.assertEqual(tuple(best['state_dict']['head.linear3.weight'].shape), (1, 64))
+            self.assertFalse(any('distribution' in name or name.startswith('retrieval') for name in best['state_dict']))
+            self.assertEqual(set(best['history'][0]['train']), {'pop', 'objective', 'tpp_nll', 'tpp_event_count'})
+            self.assertEqual(best['objective_weights'], {'tpp_beta': .13, 'mse_beta': 0., 'kl_beta': 0.})
             report = json.loads((active / 'report.json').read_text(encoding='utf-8'))
             self.assertEqual(report['completed_epochs'], 2)
             self.assertEqual(report['test']['cascades'], 2)
-            with self.assertRaisesRegex(ValueError, 'Checkpoint retrieval setting'):
-                run(compare_prior_inference, [*base, *prior, '--output', data / 'missing'])
-            changed = data / 'changed.json'
-            changed.write_bytes(center_path.read_bytes() + b' ')
-            with self.assertRaisesRegex(ValueError, 'Checkpoint retrieval center fingerprint'):
-                run(compare_prior_inference, [*base, *prior, '--retrieval-center-cache', changed,
-                                               '--output', data / 'changed'])
+            self.assertEqual(report['evaluation_prediction_source'], DETERMINISTIC_ROUTE)
+            self.assertEqual(report['evaluation_samples'], 0)
+            reread = json.loads((data / 'evaluation_valid' / 'report.json').read_text(encoding='utf-8'))
+            self.assertTrue(reread['validation_check']['passed'])
+            self.assertEqual((active / 'test_predictions.json').read_bytes(),
+                             (data / 'evaluation_test' / 'test_predictions.json').read_bytes())
+            with self.assertRaises(SystemExit):
+                run(train_trends, [*base, '--retrieval-center-cache', center_path, '--output', data / 'rejected'])
+            changed = data / 'changed.pkl'
+            changed.write_bytes(follower_path.read_bytes() + b' ')
+            with self.assertRaisesRegex(ValueError, 'Checkpoint/input identity differs: follower'):
+                run(evaluate_condition_popularity, [*base, '--checkpoint', active / 'best.pth',
+                                                    '--follower-cache', changed, '--output', data / 'changed'])
 
 
 if __name__ == '__main__':

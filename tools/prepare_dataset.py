@@ -26,9 +26,9 @@ from data_processing.future_labels import (DEFAULT_FUTURE_BINS, FutureLabelIndex
                                            prepare_records as prepare_targets)
 from data_processing.image_preprocessing import read_image_preprocessing
 from data_processing.image_media import CascadeImages
+from training.config import DETERMINISTIC_FUSION, DETERMINISTIC_ROUTE, DETERMINISTIC_TPP_BETA
 
 WEIBO_DEDUPLICATED_FILE = 'weibo_deduplicated.pkl'
-HASHTAG_FUSION = 'observed-follower'
 
 
 def read(path):
@@ -304,7 +304,7 @@ def validate(args, config, commit, task):
     gc.collect()
     # Import real neural dependencies only in this explicit server validation phase.
     import torch
-    from training.engine import (build_model, dataset, fixed_prior_noise, initialize_on_training,
+    from training.engine import (build_model, dataset, initialize_on_training,
                                  loader, prepare_inputs, seed_all)
     seed_all(7)
     device = torch.device(args.device)
@@ -317,22 +317,19 @@ def validate(args, config, commit, task):
         ds = dataset(ds_args, task, split)
         require(len(ds) == joined[split]['cascades'], 'Actual loader coverage differs')
         del ds
-    fusion_options = {'fusion': HASHTAG_FUSION} if args.dataset == 'hashtag' else {}
-    model = build_model('variational', task, device, **fusion_options)
+    model = build_model(DETERMINISTIC_ROUTE, task, device)
     train_ds = dataset(ds_args, task, 'train')
-    initialize_on_training(model, 'variational', train_ds, device)
+    initialize_on_training(model, DETERMINISTIC_ROUTE, train_ds, device)
     del train_ds
     model.eval()
     state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     valid_ds = dataset(ds_args, task, 'valid')
     checked = 0
     with torch.no_grad():
-        for batch in loader(valid_ds, 64):
-            inputs = prepare_inputs(batch, 'variational', device)
-            noise = fixed_prior_noise(batch['raw_cascade_ids'], model.head.latent_hidden, 7, device)
-            output = model.predict(**inputs, noise=noise)
-            require(output['prediction_source'] == 'prior' and torch.isfinite(output['popularity']).all().item()
-                    and (output['popularity'] >= 0).all().item(), 'Invalid prior-only forward')
+        for batch in loader(valid_ds, 64, route=DETERMINISTIC_ROUTE):
+            output = model.predict(**prepare_inputs(batch, DETERMINISTIC_ROUTE, device))
+            require(output['prediction_source'] == 'deterministic' and torch.isfinite(output['popularity']).all().item()
+                    and (output['popularity'] >= 0).all().item(), 'Invalid deterministic forward')
             checked += 1
             if checked == 2:
                 break
@@ -342,13 +339,12 @@ def validate(args, config, commit, task):
     result = {'status': 'PASS', 'dataset': args.dataset, 'commit': commit, 'task_config': task,
               'source': source, 'cache_files': record['cache_files'], 'split_identity_sha256': digest(frozen),
               'independent_recount': recount, 'all_split_graph_join': joined,
-              'real_prior_forward': True, 'forward_batches': checked, 'optimizer_updates': 0,
+              'real_deterministic_forward': True, 'fusion': DETERMINISTIC_FUSION,
+              'forward_batches': checked, 'optimizer_updates': 0,
               'parameters_and_buffers_unchanged': True, 'torch': str(torch.__version__),
               'gpu': torch.cuda.get_device_name(device), 'environment': runtime}
     if args.dataset == 'weibo':
         result.update(weibo_source_details(record))
-    if fusion_options:
-        result.update(fusion_options)
     write(args.output / 'report.json', result)
     print('VALIDATE_COMPLETE:', args.output / 'report.json', flush=True)
 
@@ -384,7 +380,8 @@ def train(args, config, commit, task):
     record, _ = prepared(args, config, task)
     validation = read(args.validation_report)
     require(record['commit'] == commit and validation.get('status') == 'PASS'
-            and validation.get('real_prior_forward') is True and validation['commit'] == commit
+            and validation.get('real_deterministic_forward') is True and validation['commit'] == commit
+            and validation.get('fusion') == DETERMINISTIC_FUSION
             and validation['dataset'] == args.dataset and validation['task_config'] == task
             and validation['cache_files'] == record['cache_files']
             and validation['split_identity_sha256'] == record['split_identity_sha256'],
@@ -399,9 +396,6 @@ def train(args, config, commit, task):
                *train_arguments(graph_name(args.output_data), args.output_data, args.output,
                                 args.observation, args.prediction, args.device,
                                 future_bins=task['future_bins'])]
-    if args.dataset == 'hashtag':
-        require(validation.get('fusion') == HASHTAG_FUSION, 'Hashtag validation used a different fusion')
-        command.extend(['--fusion', HASHTAG_FUSION])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     write(Path(str(args.output) + '.environment.json'),
           {**confirmed_environment(), **source_details, 'commit': commit, 'dataset': args.dataset, 'task_config': task,
@@ -421,12 +415,13 @@ def summarize(args, config, commit, task):
             and report.get('test_used_for_selection') is False, 'Training/final test is incomplete or differs')
     from training.config import (ObjectiveWeights, model_config, normalize_model_config,
                                  normalize_objective_weights)
-    fusion_options = {'fusion': HASHTAG_FUSION} if args.dataset == 'hashtag' else {}
-    require(normalize_model_config(report['model_config']) == model_config('variational', task, **fusion_options)
-            and normalize_objective_weights(report['objective_weights']) == ObjectiveWeights().to_dict()
+    expected_weights = ObjectiveWeights(kl_beta=0., mse_beta=0., tpp_beta=DETERMINISTIC_TPP_BETA)
+    require(report.get('route') == DETERMINISTIC_ROUTE
+            and normalize_model_config(report['model_config']) == model_config(DETERMINISTIC_ROUTE, task)
+            and normalize_objective_weights(report['objective_weights']) == expected_weights.to_dict()
             and report['training_config'] == {'batch_size': 64, 'lr': .001, 'weight_decay': 1e-6,
                 'clip_norm': 5., 'patience': 10, 'seed': 7, 'max_seq': 100},
-            'Training did not use the confirmed Twitter 1h72h model/recipe')
+            'Training did not use the confirmed deterministic ablation recipe')
     require(all(report['data_identity'][k] == v for k, v in record['cache_files'].items()),
             'Training used different cache files')
     source_details = {}

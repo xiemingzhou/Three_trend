@@ -61,13 +61,12 @@ assert r['task_config']['future_bins'] == int(sys.argv[3])
 print('TIME_SETTING_VERIFIED:', r['task_config'], flush=True)
 PY
   exec python -B -u tools/train_trends.py \
-    --route variational --graph-data "$TT_DATA" --global-cache "$TT_GLOBAL" \
+    --route deterministic --fusion observed-follower --graph-data "$TT_DATA" --global-cache "$TT_GLOBAL" \
     --follower-cache "$TT_FOLLOWER" --target-cache "$TT_TARGET" --future-bins "$TT_FUTURE_BINS" \
     --max-seq 100 --epochs 50 --patience 10 --batch-size 64 \
     --lr 0.001 --weight-decay 0.000001 --clip-norm 5 \
-    --kl-beta 0.4 --mse-beta 0.5 \
+    --tpp-beta 0.13 \
     --attribute-graph-direction bidirectional --observed-otreg-strength 0.1 \
-    --future-ode-rtol 1e-5 --future-ode-atol 1e-7 \
     --seed "$TT_SEED" --device "$TT_DEVICE" --log-every 25 --output "$TT_RUN"
 fi
 

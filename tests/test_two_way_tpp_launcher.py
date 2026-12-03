@@ -53,7 +53,8 @@ class TwoWayTPPLauncherTests(unittest.TestCase):
                         launcher.main(['--dataset', dataset, '--observation', str(observation),
                                        '--gpu', '2', '--dry-run'])
                     command = output.getvalue()
-                    for option in ('--fusion observed-follower', '--tpp-beta 0.1', '--device cuda:0',
+                    for option in ('--fusion observed-follower', '--tpp-beta 0.13', '--device cuda:0',
+                                   '--route deterministic',
                                    '--batch-size 64', '--seed 7', '--epochs 50', f'--graph-data {graph_data}',
                                    f'future_to{observation}_tp{prediction}_k7_v1.pkl'):
                         self.assertIn(option, command)

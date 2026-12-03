@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from data_processing.future_labels import (FutureLabelIndex, audit_global_mapping, file_source,
                                            load_cascades, load_global_mapping, make_config)
-from training.config import ObjectiveWeights
+from training.config import DETERMINISTIC_ROUTE, DETERMINISTIC_TPP_BETA, ObjectiveWeights
 from tools.validate_future_labels import graph_join, independent_recount
 
 
@@ -31,16 +31,23 @@ def require(condition, message):
 
 def check_history(history, report, counts, batch_size, weights):
     require([row['epoch'] for row in history] == [0, 1], 'Need exactly two completed CLI epochs')
+    deterministic = report.get('route') == DETERMINISTIC_ROUTE
     for row in history:
         require(row['optimizer_steps'] == math.ceil(counts['train']/batch_size), 'Training dropped/added a batch')
         terms = row['train']
         require(all(math.isfinite(value) for value in terms.values()), 'Nonfinite training history')
-        expected = (terms['pop'] + weights['mse_beta']*(terms['posterior_reconstruction'] + terms['prior_reconstruction'])
-                    + weights['kl_beta']*(terms['gaussian_kl'] + terms['terminal_alignment']))
-        require(math.isclose(terms['objective'], expected, rel_tol=2e-5, abs_tol=2e-5), 'Wrong objective combination')
+        if deterministic:
+            # Epoch TPP and scalar metrics average over events and cascades respectively.
+            require(set(terms) == {'pop', 'objective', 'tpp_nll', 'tpp_event_count'} and terms['tpp_event_count'] > 0,
+                    'Invalid deterministic objective components')
+        else:
+            expected = (terms['pop'] + weights['mse_beta']*(terms['posterior_reconstruction'] + terms['prior_reconstruction'])
+                        + weights['kl_beta']*(terms['gaussian_kl'] + terms['terminal_alignment']))
+            require(math.isclose(terms['objective'], expected, rel_tol=2e-5, abs_tol=2e-5), 'Wrong objective combination')
         validation = row['validation']
         require(validation['cascades'] == counts['valid'] and validation['posterior_used'] is False
-                and validation['samples'] == 1 and math.isfinite(validation['pop']), 'Invalid prior-only validation')
+                and validation['samples'] == (0 if deterministic else 1) and math.isfinite(validation['pop']),
+                'Invalid validation prediction protocol')
     selected = min(history, key=lambda row: row['validation']['pop'])
     require(report['status'] == 'COMPLETE' and report['completed_epochs'] == 2
             and report['best_epoch'] == selected['epoch']
@@ -65,7 +72,8 @@ def check_predictions(predictions, records, expected_ids, metrics):
             'legacy_get_smape': sum(relative)/len(ids)}
     for name, value in hand.items():
         require(math.isclose(metrics[name], value, rel_tol=2e-5, abs_tol=2e-5), f'Wrong test metric: {name}')
-    require(metrics['cascades'] == len(ids) and metrics['posterior_used'] is False and metrics['samples'] == 1,
+    expected_samples = 0 if metrics.get('prediction_source') == DETERMINISTIC_ROUTE else 1
+    require(metrics['cascades'] == len(ids) and metrics['posterior_used'] is False and metrics['samples'] == expected_samples,
             'Invalid final test evaluation protocol')
     return hand
 
@@ -76,25 +84,23 @@ def real_training_checks(args, task):
     from model.utils.future_data import future_collate_fn
     from training.engine import (build_model, checkpoint_payload, dataset, evaluate, initialize_on_training,
                                  load_training_checkpoint, restore_rng, seed_all, train_step)
-    device, weights = torch.device(args.device), ObjectiveWeights()
+    device = torch.device(args.device)
+    weights = ObjectiveWeights(kl_beta=0., mse_beta=0., tpp_beta=DETERMINISTIC_TPP_BETA)
     seed_all(args.seed)
     ds = dataset(args, task, 'train')
     lengths = [len(row) for row in ds.base.base.cascade_local_data]
     selected = [min(range(len(ds)), key=lengths.__getitem__), max(range(len(ds)), key=lengths.__getitem__)]
     require(lengths[selected[0]] < lengths[selected[1]], 'Need two unequal real training cascades')
     def batch(single=False):
-        return future_collate_fn([ds[i] for i in (selected[:1] if single else selected)])
-    model = build_model('variational', task, device)
-    initialize_on_training(model, 'variational', ds, device)
+        return future_collate_fn([ds[i] for i in (selected[:1] if single else selected)], scalar_only=True)
+    model = build_model(DETERMINISTIC_ROUTE, task, device)
+    initialize_on_training(model, DETERMINISTIC_ROUTE, ds, device)
     model.train()
     backbone, fusion, head = model.encoder.backbone, model.encoder.fusion, model.head
     modules = {'local_projection': backbone.cg, 'tweet_gnn': backbone.tweet_gnn,
                'cascade_gnn': backbone.cascade_gnn, 'graph_readout': backbone.cg_back,
                'concat': backbone.temporal_model, 'follower': fusion.follower,
-               'graph_fusion': fusion.graph, 'observed_fusion': fusion.observed, 'gate': fusion.gate,
-               'curve_encoder': head.curve_encoder, 'prior': head.prior_distribution,
-               'posterior': head.post_distribution, 'ode_hidden': head.intensity_ode_func.hidden_net,
-               'ode_rate': head.intensity_ode_func.dec_net, 'seq_feature': head.seq_feature, 'predictor': head.pred}
+               'observed_fusion': fusion.observed, 'gate': fusion.gate, 'predictor': head}
     groups = {name: list(module.parameters()) for name, module in modules.items()}
     response = {name: {'postclip_abs_gradient_sum': 0., 'max_parameter_change': 0.,
                        'steps_with_gradient_and_update': []} for name in groups}
@@ -102,7 +108,9 @@ def real_training_checks(args, task):
     history = []
     for step in range(2):
         before = {name: [p.detach().clone() for p in parameters] for name, parameters in groups.items()}
-        terms, norm = train_step(model, 'variational', batch(single=step == 1), optimizer, device, weights)
+        terms, norm = train_step(model, DETERMINISTIC_ROUTE, batch(single=step == 1), optimizer, device, weights)
+        require(math.isclose(terms['objective'], terms['pop'] + weights.tpp_beta * terms['tpp_nll'],
+                             rel_tol=2e-5, abs_tol=2e-5), 'Wrong deterministic step objective')
         for name, parameters in groups.items():
             gradient = sum(p.grad.abs().sum().item() for p in parameters if p.grad is not None)
             change = max((p.detach()-old).abs().max().item() for p, old in zip(parameters, before[name]))
@@ -118,22 +126,22 @@ def real_training_checks(args, task):
     torch.randperm(len(ds), generator=generator)
     with tempfile.TemporaryDirectory(prefix='three_trend_resume_') as folder:
         path = Path(folder)/'diagnostic.pth'
-        torch.save(checkpoint_payload(model, optimizer, 'variational', task, ds.index.source, weights, generator,
+        torch.save(checkpoint_payload(model, optimizer, DETERMINISTIC_ROUTE, task, ds.index.source, weights, generator,
                                        checkpoint_kind='real_cache_diagnostic'), path)
         def draw():
             return (random.random(), np.random.rand(3).tolist(), torch.rand(3).tolist(),
                     torch.randperm(len(ds), generator=generator).tolist())
         expected_draw = draw()
-        uninterrupted, _ = train_step(model, 'variational', batch(), optimizer, device, weights)
-        saved = load_training_checkpoint(path, device)
-        clone = build_model('variational', task, device)
+        uninterrupted, _ = train_step(model, DETERMINISTIC_ROUTE, batch(), optimizer, device, weights)
+        saved = load_training_checkpoint(path, torch.device('cpu'))
+        clone = build_model(DETERMINISTIC_ROUTE, task, device)
         clone.load_state_dict(saved['state_dict'], strict=True)
         clone.train()
         cloned_optimizer = torch.optim.AdamW(clone.parameters(), lr=1e-3, weight_decay=1e-6)
         cloned_optimizer.load_state_dict(saved['optimizer_state_dict'])
         restore_rng(saved['rng_state'], generator, device)
         require(draw() == expected_draw, 'Real-cache RNG restoration failed')
-        continued, _ = train_step(clone, 'variational', batch(), cloned_optimizer, device, weights)
+        continued, _ = train_step(clone, DETERMINISTIC_ROUTE, batch(), cloned_optimizer, device, weights)
         for name, value in uninterrupted.items():
             require(math.isclose(continued[name], value, rel_tol=2e-5, abs_tol=2e-5), f'Resume loss differs: {name}')
         for name, value in model.state_dict().items():
@@ -143,25 +151,19 @@ def real_training_checks(args, task):
         for key, state in expected_optimizer['state'].items():
             for name, value in state.items():
                 torch.testing.assert_close(actual_optimizer['state'][key][name], value, atol=2e-5, rtol=2e-5)
-    def reject_posterior(*unused):
-        raise AssertionError('Real prediction invoked the posterior')
-    hook = clone.head.post_distribution.register_forward_hook(reject_posterior)
-    try:
-        original = batch()
-        metrics, predictions = evaluate(clone, 'variational', [original], device, args.seed)
-        repeated_metrics, repeated = evaluate(clone, 'variational', [original], device, args.seed)
-        require(metrics == repeated_metrics and predictions == repeated, 'Real-cache evaluation is not repeatable')
-        changed = copy.deepcopy(original)
-        changed['targets'] = {name: torch.zeros_like(value) for name, value in original['targets'].items()}
-        _, altered = evaluate(clone, 'variational', [changed], device, args.seed)
-        require([p['popularity'] for p in predictions] == [p['popularity'] for p in altered],
-                'Real future targets changed prior predictions')
-    finally:
-        hook.remove()
+    original = batch()
+    metrics, predictions = evaluate(clone, DETERMINISTIC_ROUTE, [original], device, args.seed)
+    repeated_metrics, repeated = evaluate(clone, DETERMINISTIC_ROUTE, [original], device, args.seed)
+    require(metrics == repeated_metrics and predictions == repeated, 'Real-cache evaluation is not repeatable')
+    changed = copy.deepcopy(original)
+    changed['targets'] = {name: torch.zeros_like(value) for name, value in original['targets'].items()}
+    _, altered = evaluate(clone, DETERMINISTIC_ROUTE, [changed], device, args.seed)
+    require([p['popularity'] for p in predictions] == [p['popularity'] for p in altered],
+            'Real future targets changed deterministic predictions')
     return {'raw_ids': [ds.rows[i]['raw_cascade_id'] for i in selected],
             'graph_lengths': [lengths[i] for i in selected], 'history': history, 'updated_groups': response,
             'training_steps_before_save': 2, 'continuation_steps_per_path': 1,
-            'optimizer_rng_continuation': True, 'prior_only_repeatable_prediction': True,
+            'optimizer_rng_continuation': True, 'deterministic_repeatable_prediction': True,
             'prediction_independent_of_future_labels': True, 'temporary_checkpoints_retained': False}
 
 
@@ -169,12 +171,12 @@ def cli_training_checks(args, task, index, split_map, counts):
     import torch
     from training.engine import load_training_checkpoint
     from training.metrics import mmcas_metrics
-    weights = ObjectiveWeights().to_dict()
+    weights = ObjectiveWeights(kl_beta=0., mse_beta=0., tpp_beta=DETERMINISTIC_TPP_BETA).to_dict()
     command = [sys.executable, '-B', '-u', str(ROOT/'tools/train_trends.py'),
                '--target-cache', str(args.target_cache.resolve()), '--graph-data', args.graph_data,
                '--follower-cache', str(args.follower_cache.resolve()), '--global-cache', str(args.global_cache.resolve()),
                '--max-seq', str(args.max_seq), '--batch-size', str(args.batch_size), '--seed', str(args.seed),
-               '--device', args.device, '--kl-beta', str(weights['kl_beta']), '--mse-beta', str(weights['mse_beta'])]
+               '--device', args.device, '--tpp-beta', str(weights['tpp_beta'])]
     with tempfile.TemporaryDirectory(prefix='three_trend_cli_') as folder:
         run = Path(folder)/'training'
         print('[3/4] Production CLI: epoch 1; validation only', flush=True)
@@ -182,7 +184,7 @@ def cli_training_checks(args, task, index, split_map, counts):
         initial = json.loads((run/'report.json').read_text(encoding='utf-8'))
         require(initial['completed_epochs'] == 1 and initial['test'] is None, 'Initial run performed unexpected test')
         require(not (run/'test_predictions.json').exists(), 'Initial run wrote test predictions')
-        print('[4/4] Production CLI: resume to epoch 2; selected best; one final prior-only test', flush=True)
+        print('[4/4] Production CLI: resume to epoch 2; selected best; deterministic final test', flush=True)
         subprocess.run(command + ['--epochs', '2', '--resume', str(run/'last.pth')], cwd=ROOT, check=True)
         report = json.loads((run/'report.json').read_text(encoding='utf-8'))
         history = [json.loads(line) for line in (run/'history.jsonl').read_text(encoding='utf-8').splitlines()]
@@ -248,7 +250,7 @@ def main():
     joins = graph_join(join_args, index, split_map)
     counts = legacy['splits']
     require(all(counts[s] > 0 for s in ('train', 'valid', 'test')), 'Need nonempty original train/valid/test splits')
-    print('[2/4] Real unequal B=2/B=1 updates, optimizer/RNG continuation and prior-only prediction', flush=True)
+    print('[2/4] Real unequal B=2/B=1 updates, optimizer/RNG continuation and deterministic prediction', flush=True)
     diagnostic = real_training_checks(args, index.config)
     cli = cli_training_checks(args, index.config, index, split_map, counts)
     import torch
@@ -258,7 +260,8 @@ def main():
               'task_config': index.config, 'target_config_sha256': index.payload['config_sha256'], 'source': index.source,
               'split_counts': counts,
               'training_scope': 'All supplied training-split cascades for two CLI epochs, plus two-cascade diagnostics',
-              'objective_weights': ObjectiveWeights().to_dict(), 'independent_recount': recount,
+              'objective_weights': ObjectiveWeights(kl_beta=0., mse_beta=0., tpp_beta=DETERMINISTIC_TPP_BETA).to_dict(),
+              'independent_recount': recount,
               'legacy_total_audit': legacy, 'graph_follower_target_joins': joins,
               'real_training_diagnostic': diagnostic, 'production_cli': cli, 'task_training': True,
               'real_target_supervision_performed': True, 'effectiveness_claim': False,

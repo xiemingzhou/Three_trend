@@ -38,7 +38,7 @@ class FutureTargetData(torch.utils.data.Dataset):
         return item if self.centers is None else (*item, self.centers[index])
 
 
-def future_collate_fn(items):
+def future_collate_fn(items, *, scalar_only=False):
     if not items:
         raise ValueError('Empty target batch')
     config = items[0][2]
@@ -50,11 +50,12 @@ def future_collate_fn(items):
         raise ValueError('Target and observed batch ID order mismatch')
     # Future labels belong to targets only, never to prediction model_inputs.
     batch['model_inputs'].pop('cascade_label_data')
-    batch['targets'] = {
-        key: torch.tensor([row[key] for row in rows], dtype=torch.int64)
-        for key in ('future_bin_counts', 'future_increment', 'future_cumulative')}
+    target_keys = ('future_increment',) if scalar_only else ('future_bin_counts', 'future_increment', 'future_cumulative')
+    batch['targets'] = {key: torch.tensor([row[key] for row in rows], dtype=torch.int64) for key in target_keys}
     widths = {len(item) for item in items}
     if widths == {4}:
+        if scalar_only:
+            raise ValueError('Deterministic training does not accept a retrieval center')
         batch['retrieval_center'] = torch.tensor([item[3] for item in items], dtype=torch.float32)
     elif widths != {3}:
         raise ValueError('Cannot mix items with and without retrieval center')

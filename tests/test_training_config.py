@@ -30,8 +30,14 @@ class TrainingConfigTests(unittest.TestCase):
         self.assertEqual(variational['observation_seconds'], 10800)
         self.assertEqual(variational['prediction_seconds'], 86400)
         self.assertEqual((variational['rtol'], variational['atol']), (1e-5, 1e-7))
+        deterministic = model_config('deterministic', task)
+        self.assertEqual(deterministic['condition_head_widths'], [64, 128, 64, 1])
+        self.assertEqual(deterministic['fusion'], 'observed-follower')
+        self.assertFalse(deterministic['future_enabled'])
+        self.assertFalse(deterministic['retrieval_center_enabled'])
+        self.assertTrue({'future_bins', 'future_edges', 'rtol', 'atol'}.isdisjoint(deterministic))
         with self.assertRaises(ValueError):
-            model_config('deterministic', task)
+            model_config('deterministic', task, retrieval_center_enabled=True)
 
     def test_task_config_is_not_mutated(self):
         task = make_config()

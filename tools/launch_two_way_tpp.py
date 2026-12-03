@@ -1,4 +1,4 @@
-"""Launch one cached two-way TPP experiment on one selected physical GPU."""
+"""Launch one cached deterministic two-way TPP experiment on a selected GPU."""
 import argparse
 from datetime import datetime
 import json
@@ -49,10 +49,9 @@ def main(argv=None):
         parser.error('Image mode differs from this dataset experiment')
 
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-    run = args.output_root.resolve() / f'{graph_data}_k{args.future_bins}_two_way_tpp0p1_seed7_gpu{args.gpu}_{stamp}'
+    run = args.output_root.resolve() / f'{graph_data}_k{args.future_bins}_no_retrieval_no_future_tpp0p13_seed7_gpu{args.gpu}_{stamp}'
     command = [sys.executable, '-B', '-u', str(ROOT / 'tools/train_trends.py'),
-               *train_arguments(graph_data, data, run, args.observation, prediction, future_bins=args.future_bins),
-               '--fusion', 'observed-follower', '--tpp-beta', '0.1']
+               *train_arguments(graph_data, data, run, args.observation, prediction, future_bins=args.future_bins)]
     environment = os.environ.copy()
     environment.update(CUDA_VISIBLE_DEVICES=args.gpu, PYTHONDONTWRITEBYTECODE='1')
     print(f'CUDA_VISIBLE_DEVICES={args.gpu} {shlex.join(command)}', flush=True)

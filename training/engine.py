@@ -2,18 +2,20 @@
 import copy
 import hashlib
 import random
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from model.condition_popularity import ConditionPopularityModel
 from model.variational_popularity import build_variational_popularity_model
-from model.objectives import target_bins_for, task_objective, prediction_terms
+from model.objectives import target_bins_for, task_objective, prediction_terms, scalar_prediction_terms
 from model.utils.follower_data import FollowerCascadeData
 from model.utils.future_data import FutureTargetData, future_collate_fn
 from model.utils.observed_curve import collate_observed_curves
-from .config import (CHECKPOINT_SCHEMA, model_config,
+from .config import (CHECKPOINT_SCHEMA, DETERMINISTIC_ROUTE, model_config,
                      DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                      DEFAULT_OBSERVED_OTREG_STRENGTH, DEFAULT_FUSION)
 from .metrics import mmcas_metrics
@@ -30,12 +32,16 @@ def build_model(route, task, device, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
                 future_ode_atol=DEFAULT_FUTURE_ODE_ATOL,
                 attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                 observed_otreg_strength=DEFAULT_OBSERVED_OTREG_STRENGTH,
-                fusion=DEFAULT_FUSION, retrieval_center_enabled=False):
-    return build_variational_popularity_model(**model_config(route, task,
+                fusion=None, retrieval_center_enabled=False):
+    config = model_config(route, task,
         future_ode_rtol=future_ode_rtol, future_ode_atol=future_ode_atol,
         attribute_graph_direction=attribute_graph_direction,
         observed_otreg_strength=observed_otreg_strength, fusion=fusion,
-        retrieval_center_enabled=retrieval_center_enabled)).to(device)
+        retrieval_center_enabled=retrieval_center_enabled)
+    if route == DETERMINISTIC_ROUTE:
+        return ConditionPopularityModel(attribute_graph_direction=config['attribute_graph_direction'],
+                                        observed_otreg_strength=config['observed_otreg_strength']).to(device)
+    return build_variational_popularity_model(**config).to(device)
 
 
 def dataset(args, task, split, *, retrieval_centers=None):
@@ -52,14 +58,15 @@ def dataset(args, task, split, *, retrieval_centers=None):
     return result
 
 
-def loader(ds, batch_size, shuffle=False, generator=None):
+def loader(ds, batch_size, shuffle=False, generator=None, *, route='variational'):
     return DataLoader(ds, batch_size=batch_size, shuffle=shuffle, generator=generator,
-                       collate_fn=future_collate_fn, num_workers=0, drop_last=False)
+                       collate_fn=partial(future_collate_fn, scalar_only=route == DETERMINISTIC_ROUTE),
+                       num_workers=0, drop_last=False)
 
 
 def prepare_inputs(batch, route, device):
-    if route != 'variational':
-        raise ValueError('Only the variational popularity route is supported')
+    if route not in ('variational', DETERMINISTIC_ROUTE):
+        raise ValueError('Unknown training route')
     features = {'cascade_local_data', 'cascade_global_data', 'cascade_time_data',
                 'cascade_user_data', 'cascade_text_data', 'cascade_image_data'}
     inputs = {k: v.to(device=device, dtype=torch.float32) if k in features
@@ -71,6 +78,10 @@ def prepare_inputs(batch, route, device):
         raise ValueError('Future labels are not observed model inputs')
     inputs.update(t0=torch.tensor([0.], device=device), t1=torch.tensor([1.], device=device),
                   **{k: batch[k].to(device) for k in ('fans_x', 'fans_valid', 'fans_observed')})
+    if route == DETERMINISTIC_ROUTE:
+        if 'retrieval_center' in batch or 'retrieval_center' in inputs:
+            raise ValueError('Deterministic training does not accept a retrieval center')
+        return inputs
     curve, valid = collate_observed_curves(batch['follower_rows'], batch['target_config']['observation_seconds'], device=device)
     inputs.update(observed_curve=curve, observed_valid=valid)
     if 'retrieval_center' in batch:
@@ -82,7 +93,7 @@ def initialize_on_training(model, route, ds, device):
     """Initialize inherited ActNorm on observed TRAIN data, never val/test."""
     mode = model.training
     model.eval()
-    batch = future_collate_fn([ds[i] for i in range(min(2, len(ds)))])
+    batch = future_collate_fn([ds[i] for i in range(min(2, len(ds)))], scalar_only=route == DETERMINISTIC_ROUTE)
     inputs = prepare_inputs(batch, route, device)
     inputs.pop('observed_curve', None)
     inputs.pop('observed_valid', None)
@@ -94,6 +105,9 @@ def initialize_on_training(model, route, ds, device):
 
 def train_forward(model, route, batch, device, weights, prior_noise=None, posterior_noise=None):
     inputs = prepare_inputs(batch, route, device)
+    if route == DETERMINISTIC_ROUTE:
+        generated = model(**inputs)
+        return generated, task_objective(route, generated, batch['targets'], weights)
     # Preserve integer counts while preparing cumulative targets. The full
     # observed count comes from the sidecar, not the truncated graph mask.
     reference = torch.empty(len(batch['raw_cascade_ids']), batch['target_config']['future_bins'],
@@ -135,24 +149,31 @@ def fixed_prior_noise(raw_ids, hidden, seed, device, dtype=torch.float32, *, sam
 
 
 def evaluate(model, route, batches, device, seed, *, ode_stage=None):
-    """Prior-only prediction; targets are read only by metrics AFTER predict."""
+    """Evaluate the configured prediction path before reading metric targets."""
     mode = model.training
     model.eval()
     totals = {'pop': 0., 'popularity_mae': 0., 'legacy_get_smape': 0.}
     count, predictions = 0, []
-    monotonicity = ODEMonotonicityStats(ode_stage, 'prior') if ode_stage is not None else None
+    deterministic = route == DETERMINISTIC_ROUTE
+    monotonicity = ODEMonotonicityStats(ode_stage, 'prior') if not deterministic and ode_stage is not None else None
     try:
         with torch.no_grad():
             for batch in batches:
                 inputs = prepare_inputs(batch, route, device)
-                noise = fixed_prior_noise(batch['raw_cascade_ids'], model.head.latent_hidden, seed, device,
-                                          dtype=next(model.parameters()).dtype)
-                out = model.predict(**inputs, noise=noise)
-                if out.get('prediction_source') != 'prior':
-                    raise ValueError('Evaluation must use the prior path')
-                if monotonicity is not None:
-                    monotonicity.record(out, batch['raw_cascade_ids'])
-                terms = prediction_terms(out, batch['targets'])
+                if deterministic:
+                    out = model.predict(**inputs)
+                    if out.get('prediction_source') != 'deterministic':
+                        raise ValueError('Evaluation must use the deterministic scalar head')
+                    terms = scalar_prediction_terms(out, batch['targets']['future_increment'])
+                else:
+                    noise = fixed_prior_noise(batch['raw_cascade_ids'], model.head.latent_hidden, seed, device,
+                                              dtype=next(model.parameters()).dtype)
+                    out = model.predict(**inputs, noise=noise)
+                    if out.get('prediction_source') != 'prior':
+                        raise ValueError('Evaluation must use the prior path')
+                    if monotonicity is not None:
+                        monotonicity.record(out, batch['raw_cascade_ids'])
+                    terms = prediction_terms(out, batch['targets'])
                 b = len(batch['raw_cascade_ids'])
                 totals['pop'] += float(terms['pop']) * b
                 true_total = batch['targets']['future_increment'].detach().to(out['popularity'])
@@ -169,9 +190,11 @@ def evaluate(model, route, batches, device, seed, *, ode_stage=None):
     if count == 0:
         raise ValueError('Cannot evaluate an empty split')
     metrics = {key: value / count for key, value in totals.items()}
-    metrics.update(cascades=count, posterior_used=False, samples=1,
+    metrics.update(cascades=count, posterior_used=False, samples=0 if deterministic else 1,
                    mmcas=mmcas_metrics([p['popularity'] for p in predictions],
                                        [p['target_popularity'] for p in predictions]))
+    if deterministic:
+        metrics['prediction_source'] = 'deterministic'
     if monotonicity is not None:
         metrics['ode_monotonicity'] = {'prior': monotonicity.summary()}
     return metrics, predictions
@@ -206,12 +229,12 @@ def checkpoint_payload(model, optimizer, route, task, source, weights, generator
     solver = getattr(temporal, 'ode_solver', None)
     strength = getattr(solver, 'energy_regularization', DEFAULT_OBSERVED_OTREG_STRENGTH)
     fusion = getattr(model.encoder.fusion, 'kind', DEFAULT_FUSION)
+    config = {'attribute_graph_direction': graph_direction, 'observed_otreg_strength': strength, 'fusion': fusion}
+    if route == 'variational':
+        config.update(future_ode_rtol=model.head.rtol, future_ode_atol=model.head.atol,
+                      retrieval_center_enabled=model.retrieval_projection is not None)
     return {'checkpoint_schema': CHECKPOINT_SCHEMA, 'route': route,
-            'model_config': model_config(route, task, future_ode_rtol=model.head.rtol,
-                                         future_ode_atol=model.head.atol,
-                                         attribute_graph_direction=graph_direction,
-                                         observed_otreg_strength=strength, fusion=fusion,
-                                         retrieval_center_enabled=model.retrieval_projection is not None),
+            'model_config': model_config(route, task, **config),
             'task_config': task, 'source': source,
             'objective_weights': weights.to_dict(), 'state_dict': model.state_dict(),
             'optimizer_state_dict': optimizer.state_dict(), 'device': str(device),

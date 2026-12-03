@@ -8,6 +8,7 @@ import random
 from collections import Counter
 from pathlib import Path
 
+from training.config import DETERMINISTIC_FUSION, DETERMINISTIC_ROUTE, DETERMINISTIC_TPP_BETA
 from .follower_bins import precise_id, prepare_records as prepare_followers, signed_decimal_id
 from .future_labels import DEFAULT_FUTURE_BINS, file_source, make_config, prepare_records as prepare_targets
 
@@ -16,11 +17,10 @@ WEIBO_DEDUPLICATION_POLICY = 'keep_last_position_v1'
 RUNTIME_VERSIONS = {'torch': '2.7.1+cu128', 'torch-geometric': '2.7.0',
                     'torchdiffeq': '0.2.3', 'numpy': '1.26.4'}
 TRAIN_OPTIONS = {
-    'route': 'variational', 'max-seq': 100, 'epochs': 50, 'patience': 10,
+    'route': DETERMINISTIC_ROUTE, 'max-seq': 100, 'epochs': 50, 'patience': 10,
     'batch-size': 64, 'lr': 0.001, 'weight-decay': 1e-6, 'clip-norm': 5,
-    'kl-beta': 0.4, 'mse-beta': 0.5, 'attribute-graph-direction': 'bidirectional',
-    'observed-otreg-strength': 0.1, 'future-ode-rtol': 1e-5,
-    'future-ode-atol': 1e-7, 'seed': 7, 'log-every': 25,
+    'attribute-graph-direction': 'bidirectional', 'observed-otreg-strength': 0.1,
+    'tpp-beta': DETERMINISTIC_TPP_BETA, 'seed': 7, 'log-every': 25, 'fusion': DETERMINISTIC_FUSION,
 }
 
 

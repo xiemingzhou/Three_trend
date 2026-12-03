@@ -438,7 +438,7 @@ class DatasetProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             validation = folder / 'validation.json'
-            worker.write(validation, {'status': 'PASS', 'real_prior_forward': False})
+            worker.write(validation, {'status': 'PASS', 'real_deterministic_forward': False})
             args = Namespace(output=folder / 'new-run', validation_report=validation,
                 dataset='weibo', output_data=folder / 'data', observation=1800, prediction=86400, device='cuda:0')
             record = {'commit': 'fixed'}
@@ -460,14 +460,16 @@ class DatasetProtocolTests(unittest.TestCase):
             args = Namespace(output=folder / 'run', validation_report=validation, dataset='hashtag',
                              output_data=folder / 'data', observation=86400, prediction=2419200, device='cuda:0')
             record = {'commit': 'fixed', 'cache_files': {}, 'split_identity_sha256': 'split'}
-            worker.write(validation, {**record, 'status': 'PASS', 'real_prior_forward': True,
-                                      'dataset': 'hashtag', 'task_config': task, 'fusion': worker.HASHTAG_FUSION})
+            worker.write(validation, {**record, 'status': 'PASS', 'real_deterministic_forward': True,
+                                      'dataset': 'hashtag', 'task_config': task, 'fusion': worker.DETERMINISTIC_FUSION})
             with mock.patch.object(worker, 'prepared', return_value=(record, {})), \
                     mock.patch.object(worker, 'confirmed_environment', return_value={}), \
                     mock.patch.object(worker, 'graph_name', return_value='hashtag'), \
                     mock.patch.object(worker.subprocess, 'run') as child:
                 worker.train(args, config, 'fixed', task)
-            self.assertEqual(child.call_args.args[0][-2:], ['--fusion', 'observed-follower'])
+            command = child.call_args.args[0]
+            self.assertEqual(command[command.index('--fusion') + 1], 'observed-follower')
+            self.assertEqual(command[command.index('--route') + 1], 'deterministic')
 
     def test_summary_checks_ids_recipe_and_preserves_original_run(self):
         from training.config import model_config
@@ -485,8 +487,9 @@ class DatasetProtocolTests(unittest.TestCase):
             files = {'global': {'sha256': 'b' * 64, 'bytes': 123}}
             report = {'status': 'COMPLETE', 'test': {'cascades': len(rows)}, 'commit': 'fixed', 'source': SOURCE,
                 'task_config': task, 'data_identity': files, 'best_epoch': 0, 'best_validation_pop': .5,
-                'test_used_for_selection': False, 'model_config': model_config('variational', task),
-                'objective_weights': {'kl_beta': .4, 'mse_beta': .5},
+                'test_used_for_selection': False, 'route': worker.DETERMINISTIC_ROUTE,
+                'model_config': model_config(worker.DETERMINISTIC_ROUTE, task),
+                'objective_weights': {'kl_beta': 0., 'mse_beta': 0., 'tpp_beta': .13},
                 'training_config': {'batch_size': 64, 'lr': .001, 'weight_decay': 1e-6, 'clip_norm': 5.,
                                     'patience': 10, 'seed': 7, 'max_seq': 100}}
             worker.write(run / 'report.json', report)
