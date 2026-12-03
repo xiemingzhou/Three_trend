@@ -29,8 +29,11 @@ class CascadeData(torch.utils.data.Dataset):
         s_offset = torch.tensor([0, 0, 0, 1])       # id, follow_num, type
         self.cascade_user_data = [torch.tensor(seq) + s_offset for seq in cascade_user_data]
 
-        self.cascade_text_data = [torch.tensor(seq).squeeze(-2) for seq in cascade_text_data]
-        self.cascade_image_data = [torch.tensor(seq).squeeze(-2) for seq in cascade_image_data]
+        replacements = getattr(args, 'feature_caches', {})
+        self.cascade_text_data = (None if 'text' in replacements else
+                                  [torch.tensor(seq).squeeze(-2) for seq in cascade_text_data])
+        self.cascade_image_data = (None if 'image' in replacements else
+                                   [torch.tensor(seq).squeeze(-2) for seq in cascade_image_data])
 
 
         self.cascade_id_data = torch.tensor(cascade_id_data)
@@ -70,8 +73,9 @@ class CascadeData(torch.utils.data.Dataset):
 
     def __getitem__(self, index):
         return (self.cascade_local_data[index], self.cascade_global_data[index], self.cascade_pyG_data[index],
-                self.cascade_time_data[index], self.cascade_user_data[index], self.cascade_text_data[index],
-                self.cascade_image_data[index],  self.cascade_id_data[index],
+                self.cascade_time_data[index], self.cascade_user_data[index],
+                None if self.cascade_text_data is None else self.cascade_text_data[index],
+                None if self.cascade_image_data is None else self.cascade_image_data[index], self.cascade_id_data[index],
                 self.cascade_label_data[index], self.mask_image_data[index])
 
 

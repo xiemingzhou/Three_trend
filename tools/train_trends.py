@@ -18,7 +18,8 @@ from model.cumulative_ode import CumulativeODEError, MONOTONICITY_TOLERANCE
 from training.ode_diagnostics import ODEMonotonicityStats, save_ode_failure
 from training.config import (ObjectiveWeights, model_config, normalize_model_config, normalize_objective_weights,
                              DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
-                             DEFAULT_OBSERVED_OTREG_STRENGTH, DEFAULT_FUSION, FUSION_CHOICES)
+                             DEFAULT_OBSERVED_OTREG_STRENGTH)
+from training.content_experiment import GROUP, add_content_arguments, bind_content_caches, describe_encoders
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
                               train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
 
@@ -32,10 +33,10 @@ def save_checkpoint(path, payload):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--route', choices=('variational',), default='variational')
-    parser.add_argument('--fusion', choices=FUSION_CHOICES, default=DEFAULT_FUSION,
-                        help='Observed condition fusion (default: %(default)s); use the same value on resume')
+    parser.add_argument('--fusion', choices=('observed-follower',), default='observed-follower')
+    add_content_arguments(parser)
     parser.add_argument('--target-cache', type=Path, required=True)
-    parser.add_argument('--retrieval-center-cache', type=Path)
+    parser.add_argument('--retrieval-center-cache', type=Path, required=True)
     parser.add_argument('--future-bins', type=int, help='Check the target cache bin count when supplied')
     parser.add_argument('--graph-data', default='mmcas_Twitter')
     parser.add_argument('--follower-cache', type=Path, required=True)
@@ -82,7 +83,7 @@ def main():
                                          future_ode_atol=args.future_ode_atol,
                                          attribute_graph_direction=args.attribute_graph_direction,
                                          observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion,
-                                         retrieval_center_enabled=retrieval_enabled)
+                                         retrieval_center_enabled=retrieval_enabled, encoder_group=GROUP)
     image_record = read_image_preprocessing(Path('data') / args.graph_data, index.source, task, args.max_seq)
     args.image_mode = image_record['image_mode'] if image_record else 'unrecorded'
     # Test fingerprints document input provenance without using test targets for selection.
@@ -99,6 +100,8 @@ def main():
     centers = None
     if retrieval_enabled:
         centers, identity[CACHE_IDENTITY_KEY] = load_retrieval_centers(args.retrieval_center_cache, task, identity)
+    content = bind_content_caches(args, task, identity)
+    encoders = describe_encoders(args.image_mode, content)
     if saved is not None:
         saved_model_config = normalize_model_config(saved['model_config'])
         check_checkpoint_center(saved_model_config, saved['data_identity'], identity)
@@ -114,7 +117,7 @@ def main():
                         future_ode_atol=args.future_ode_atol,
                         attribute_graph_direction=args.attribute_graph_direction,
                         observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion,
-                        retrieval_center_enabled=retrieval_enabled)
+                        retrieval_center_enabled=retrieval_enabled, encoder_group=GROUP)
     model.head.record_finite_decreases = True
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     generator = torch.Generator().manual_seed(args.seed)
@@ -150,7 +153,7 @@ def main():
     valid_batches = loader(valid_ds, args.batch_size)
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     run_info = {'route': args.route, 'task_config': task, 'source': index.source,
-                'model_config': resolved_model_config,
+                'model_config': resolved_model_config, 'content_features': content, 'content_encoders': encoders,
                 'model_dtype': str(next(model.parameters()).dtype),
                 'data_identity': identity, 'training_config': training_config,
                 'objective_weights': weights.to_dict(), 'commit': commit,
@@ -219,7 +222,7 @@ def main():
                                       checkpoint_kind='epoch_training',
                                       epoch=epoch, best_epoch=best_epoch, best_pop=best_pop, stale=stale,
                                       history=history, data_identity=identity, training_config=training_config,
-                                      commit=commit)
+                                      commit=commit, content_features=content, content_encoders=encoders)
         if improved:
             save_checkpoint(output / 'best.pth', payload)
         save_checkpoint(output / 'last.pth', payload)

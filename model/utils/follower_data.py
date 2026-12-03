@@ -8,6 +8,8 @@ from .datasets import CascadeData, spatiotemporal_events_collate_fn
 class FollowerCascadeData(torch.utils.data.Dataset):
     def __init__(self, args, follower_cache, global_cache, split='train',
                  observation_time='10800', seq_len=100, x_dim=40):
+        self.split = split
+        self.feature_caches = getattr(args, 'feature_caches', {})
         self.base = CascadeData(args, split, observation_time, seq_len, x_dim)
         with open(follower_cache, 'rb') as handle:
             payload = pickle.load(handle)
@@ -45,12 +47,22 @@ class FollowerCascadeData(torch.utils.data.Dataset):
             if actual.shape != expected.shape or not torch.allclose(actual, expected, atol=1e-7, rtol=1e-6):
                 raise ValueError(f'Graph/sidecar observed-event time alignment mismatch for {raw_id}')
             self.rows.append(row)
+        for cache in self.feature_caches.values():
+            cache.align(split, self.rows, self.base.mask_image_data, seq_len)
 
     def __len__(self):
         return len(self.base)
 
     def __getitem__(self, index):
-        return self.base[index], self.rows[index]
+        row = self.rows[index]
+        item = self.base[index]
+        if self.feature_caches:
+            item = list(item)
+            cid = row["raw_cascade_id"]
+            for kind, cache in self.feature_caches.items():
+                item[5 if kind == 'text' else 6] = torch.from_numpy(cache.features(self.split, cid, item[9]))
+            item = tuple(item)
+        return item, row
 
 
 def follower_collate_fn(items):

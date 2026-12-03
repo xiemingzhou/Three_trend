@@ -118,7 +118,7 @@ class ThreeTrendEncoder(GraphObservedEncoder):
 
 def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
                         fusion_hidden=64, include_follower=False, attribute_graph_direction='bidirectional',
-                        observed_otreg_strength=0.1, fusion='three-way'):
+                        observed_otreg_strength=0.1, fusion='three-way', image_feature_dim=512):
     """Build the upper path with ConCat and explicit attribute edge direction."""
     from .spatiotemporal import MMCas
     from .gnn.gcn import SuperGAT
@@ -135,7 +135,7 @@ def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
                             otreg_strength=observed_otreg_strength)
     backbone = MMCas(temporal, SuperGAT(x_dim, x_dim, graph_heads),
                      SuperGAT(x_dim, x_dim, graph_heads), x_dim, y_dim,
-                     attribute_graph_direction=attribute_graph_direction)
+                     attribute_graph_direction=attribute_graph_direction, image_feature_dim=image_feature_dim)
     encoder_cls = ThreeTrendEncoder if include_follower else GraphObservedEncoder
     encoder = encoder_cls(backbone, hidden=fusion_hidden)
     if fusion == ObservedFollowerFusion.kind:
