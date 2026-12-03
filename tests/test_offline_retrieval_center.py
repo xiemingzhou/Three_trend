@@ -210,89 +210,192 @@ class OfflineCenterModelTests(unittest.TestCase):
             self.assertFalse(torch.equal(initial[key], updated[key]))
             torch.testing.assert_close(updated[key], repeated[key], rtol=0, atol=0)
 
-    def test_import_and_formal_cpu_train_eval_resume(self):
+    def test_formal_cpu_train_resume_and_prior_with_fixed_content(self):
+        from training.content_experiment import GROUP
+
+        self._formal_cpu_compare(image_enabled=True)
+        if GROUP == '07':
+            self._formal_cpu_compare(image_enabled=False)
+
+    def test_qwen_last_valid_token_prefix_normalization(self):
+        import torch
+        from tools.prepare_content_features import text_embeddings
+
+        mask = torch.tensor([[0, 1, 1], [1, 0, 0]])
+        hidden = torch.zeros(2, 3, 2560)
+        hidden[0, 2, :2] = torch.tensor([3., 4.])
+        hidden[1, 0, :2] = torch.tensor([0., 7.])
+        hidden[:, :, 768:] = 1000
+        vectors = text_embeddings(hidden, mask)
+        self.assertEqual(vectors.shape, (2, 768))
+        torch.testing.assert_close(vectors[:, :2], torch.tensor([[.6, .8], [0., 1.]]))
+        self.assertEqual(vectors[:, 2:].count_nonzero().item(), 0)
+
+    def _formal_cpu_compare(self, *, image_enabled):
         import numpy as np
         import torch
+        from PIL import Image
         from torch_geometric.data import Data
+        from data_processing.content_features import ContentFeatures, DIM, ENCODERS
         from data_processing.follower_bins import prepare_records as prepare_followers
-        from tools import compare_prior_inference, train_trends
-        from training.engine import dataset
+        from data_processing.image_preprocessing import start_image_preprocessing, finish_image_preprocessing
+        from tools import compare_prior_inference, prepare_content_features, train_trends
+        from training.content_experiment import COMBINATIONS, GROUP
+        from training.engine import build_model, dataset, loader, seed_all
 
         def run(entry, args):
             with patch.object(sys, 'argv', [entry.__file__, *map(str, args)]), redirect_stdout(io.StringIO()):
                 entry.main()
 
-        (ROOT / 'data').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=ROOT / 'data', prefix='offline_center_smoke_') as folder:
+        with tempfile.TemporaryDirectory(dir=ROOT / 'data', prefix='content_compare_') as folder:
             data = Path(folder)
-            raw_path, global_path, follower_path, target_path = (data / name for name in
-                ('datasets.pkl', 'global_3600.pkl', 'follower_to3600_l6_v1.pkl', 'future_to3600_tp259200_k16_v1.pkl'))
+            raw_path = data / 'datasets.pkl'
+            global_path = data / 'global_3600.pkl'
+            follower_path = data / 'follower_to3600_l6_v1.pkl'
+            target_path = data / 'future_to3600_tp259200_k7_v1.pkl'
             ids = {'train': ['1', '2', '3', '4'], 'valid': ['5', '6'], 'test': ['7', '8']}
-            raw = ({cid: [[cid, 'u', '', 'root', [], []],
-                          [cid, 'u', cid + 'a', 'u', 500, 'post', [], []],
-                          [cid, 'u', cid + 'b', 'u', 7200, 'post', [], []]]
-                    for split in SPLITS for cid in ids[split]}, {'u': 0}, {'u': [0, 10, 1]})
+            all_ids = [cid for split in SPLITS for cid in ids[split]]
+            raw_cascades = {}
+            for cid in all_ids:
+                odd = int(cid) % 2
+                urls = [f'https://fixture.test/{cid}/{slot}' for slot in range(3)] if image_enabled and odd else []
+                raw_cascades[cid] = [[cid, '101', '', 'Root', urls, []]]
+                raw_cascades[cid].append([cid, '101', str(100 + int(cid)), '101', 500, ' ', [], []])
+                if odd:
+                    raw_cascades[cid].append([cid, '101', str(300 + int(cid)), '101', 1000, None, [], []])
+                raw_cascades[cid].append([cid, '101', str(200 + int(cid)), '101', 7200, 'FUTURE', [], []])
+                if urls:
+                    gallery = data / 'photos' / cid
+                    gallery.mkdir(parents=True)
+                    for slot, color in ((0, 30), (2, 90)):
+                        with Image.new('RGB', (4, 4), (color, 0, 0)) as image:
+                            image.save(gallery / f'{slot}.png')
+            raw = (raw_cascades, {'101': 0}, {'101': [0, 10, 1]})
             dump(raw_path, raw)
             source = file_source(raw_path)
             followers = prepare_followers(raw, 3600, user_schema='weibo')
             followers['source'] = source
             dump(follower_path, followers)
-            dump(target_path, prepare_records(raw[0], source, 3600, 259200, 16))
+            dump(target_path, prepare_records(raw_cascades, source, 3600, 259200, 7))
             dump(global_path, ([], {}, {cid: [int(cid), 1, split] for split in SPLITS for cid in ids[split]}, 1))
+            capacity = 3 if image_enabled else 1
             for split, stem in SPLIT_FILES.items():
                 reverse = list(reversed(ids[split]))
                 dump(data / f'{stem}_3600.pkl',
-                     [{'cascade_id': cid, 'events': raw[0][cid][:2], 'label': 1} for cid in reverse])
-                vectors = np.array([[float(cid)] * 16 for cid in reverse], dtype=np.float64)
-                dump(data / f'{stem}_t3600_center16_top30_maxseq100.pkl', vectors)
-                parts = [[] for _ in range(9)] + [1, 1, []]
+                     [{'cascade_id': cid, 'events': raw_cascades[cid][:-1], 'label': 1} for cid in reverse])
+                dump(data / f'{stem}_t3600_center7_top30_maxseq100.pkl',
+                     np.array([[float(cid)] * 7 for cid in reverse], dtype=np.float64))
+                parts = [[] for _ in range(9)] + [capacity, 1, []]
                 for cid in ids[split]:
-                    offsets = [[0.] * 40, [float(cid) / 100.] * 40]
+                    odd = int(cid) % 2
+                    times = [0., 500. / 3600, 1000. / 3600] if odd else [0., 500. / 3600]
+                    n = len(times)
+                    graph_mask = [[1, 0, 1] if odd and image_enabled else [0] * capacity]
+                    graph_mask += [[0] * capacity] * (n - 1)
+                    offsets = [[float(cid) / 100.] * 40] * n
                     parts[0].append(offsets)
                     parts[1].append(offsets)
-                    parts[2].append(Data(edge_index=torch.tensor([[0], [1]], dtype=torch.long)))
-                    parts[3].append([0., 500. / 3600])
-                    parts[4].append([[0, 10, 1, 0]] * 2)
-                    parts[5].append([[[0.] * 768]] * 2)
-                    parts[6].append([[[[0.] * 512]]] * 2)
+                    edges = torch.tensor([list(range(n - 1)), list(range(1, n))], dtype=torch.long)
+                    parts[2].append(Data(edge_index=edges))
+                    parts[3].append(times)
+                    parts[4].append([[0, 10, 1, 0]] * n)
+                    parts[5].append([[[.125] * 768]] * n)
+                    parts[6].append([[[[.0625 if present else 0.] * 512] for present in mask]
+                                     for mask in graph_mask])
                     parts[7].append(int(cid))
                     parts[8].append(1)
-                    parts[11].append([[0], [0]])
+                    parts[11].append(graph_mask)
                 dump(data / f'{split}_t3600_s100.pkl', tuple(parts))
 
             payload = import_centers(data, target_path, global_path)
             center_path = data / 'center.json'
             write_output(center_path, payload)
             task = payload['task_config']
-            args = SimpleNamespace(graph_data=data.name, follower_cache=follower_path, global_cache=global_path,
-                                   target_cache=target_path, max_seq=100)
-            ds = dataset(args, task, 'valid', retrieval_centers=payload['splits'])
-            self.assertEqual(ds[0][3], [5.] * 16)  # Model cache order is reversed relative to the imported files.
-            self.assertEqual(ds[1][3], [6.] * 16)
+            image_mode = 'enabled' if image_enabled else 'disabled'
+            finish_image_preprocessing(data, start_image_preprocessing(data, image_mode, 3600, 259200, 100))
+            baseline = prepare_content_features.baseline_identity(data, global_path, target_path, 100)
 
-            base = ['--graph-data', data.name, '--follower-cache', follower_path, '--global-cache', global_path,
-                    '--target-cache', target_path, '--future-bins', 16, '--batch-size', 2, '--device', 'cpu',
-                    '--log-every', 0]
-            live = [*base, '--retrieval-center-cache', center_path]
-            train_flags = ['--fusion', 'observed-follower', '--tpp-beta', '.13']
+            def text_encode(texts):
+                self.assertTrue(all(text in ('Root', ' ') for text in texts))
+                return np.stack([np.full(DIM, .25 if text == 'Root' else .375, dtype=np.float32)
+                                 for text in texts])
+
+            def image_encode(paths):
+                values = []
+                for image_path in paths:
+                    with Image.open(image_path) as image:
+                        values.append(np.full(DIM, image.getpixel((0, 0))[0] / 100, dtype=np.float32))
+                return np.stack(values)
+
+            asset_args, caches = [], {}
+            for kind in COMBINATIONS[GROUP]:
+                path = data / f'{kind}_overlay'
+                model_id, pooling = ENCODERS[kind]
+                encoder = {'model_id': model_id, 'pooling': pooling, 'frozen': True, 'revision': 'a' * 40}
+                args = SimpleNamespace(output=path, kind=kind, graph_dir=data, raw=raw_path,
+                    global_cache=global_path, max_seq=100, dataset='twitter' if image_enabled else 'weibo',
+                    photos=None, batch_size=2)
+                prepare_content_features.prepare_overlay(
+                    args, image_encode if kind == 'image' else text_encode, encoder, baseline)
+                run(prepare_content_features, ['--kind', kind, '--graph-dir', data, '--global-cache', global_path,
+                    '--target-cache', target_path, '--revision', 'a' * 40, '--verify-cache', path])
+                caches[kind] = ContentFeatures(path, kind, task, image_mode, 100, baseline[3])
+                asset_args.extend([f'--{kind}-feature-cache', path])
+
+            args = SimpleNamespace(graph_data=data.name, follower_cache=follower_path, global_cache=global_path,
+                                   target_cache=target_path, max_seq=100, image_mode=image_mode, feature_caches=caches)
+            ds = dataset(args, task, 'valid', retrieval_centers=payload['splits'])
+            self.assertEqual(ds[0][3], [5.] * 7)
+            batch = next(iter(loader(ds, 2)))['model_inputs']
+            mask = batch['mask_image_data']
+            self.assertEqual(mask[0].tolist(), [[1, 0, 1], [0, 0, 0], [0, 0, 0]] if image_enabled else [[0], [0], [0]])
+            image = batch['cascade_image_data']
+            self.assertEqual(image.shape, (2, 3, capacity, 768 if 'image' in caches else 512))
+            self.assertEqual(image[~mask.bool()].count_nonzero().item(), 0)
+            if image_enabled:
+                expected = [.3, .9] if 'image' in caches else [.0625, .0625]
+                torch.testing.assert_close(image[0, 0, mask[0, 0].bool(), 0], torch.tensor(expected))
+            text = batch['cascade_text_data']
+            self.assertAlmostEqual(text[0, 0, 0].item(), .25 if 'text' in caches else .125)
+            self.assertEqual(text[1, 2].count_nonzero().item(), 0)  # Event padding.
+            if 'text' in caches:
+                self.assertEqual(text[0, 1, 0].item(), .375)  # The raw whitespace is encoded.
+                self.assertEqual(text[0, 2].count_nonzero().item(), 0)  # Null text on a real event.
+            del ds, args, caches
+
+            seed_all(7)
+            baseline_model = build_model('variational', task, torch.device('cpu'), fusion='observed-follower',
+                                         retrieval_center_enabled=True)
+            seed_all(7)
+            group_model = build_model('variational', task, torch.device('cpu'), fusion='observed-follower',
+                                      retrieval_center_enabled=True, encoder_group=GROUP)
+            for name, param in baseline_model.named_parameters():
+                if 'image' in COMBINATIONS[GROUP] and '.image_mlp' in name:
+                    continue
+                torch.testing.assert_close(param, dict(group_model.named_parameters())[name], rtol=0, atol=0)
+
+            live = ['--graph-data', data.name, '--follower-cache', follower_path, '--global-cache', global_path,
+                    '--target-cache', target_path, '--future-bins', 7, '--batch-size', 2, '--device', 'cpu',
+                    '--log-every', 0, '--retrieval-center-cache', center_path, *asset_args]
+            flags = ['--fusion', 'observed-follower', '--tpp-beta', '.13']
             active = data / 'run'
-            run(train_trends, [*live, *train_flags, '--epochs', 1, '--output', active])
+            run(train_trends, [*live, *flags, '--epochs', 1, '--output', active])
             best = torch.load(active / 'best.pth', map_location='cpu', weights_only=True)
-            self.assertTrue(best['model_config']['retrieval_center_enabled'])
-            self.assertGreater(best['state_dict']['retrieval_projection.weight'].abs().sum().item(), 0)
+            self.assertEqual(best['model_config']['encoder_group'], GROUP)
+            self.assertEqual(set(best['content_features']), set(COMBINATIONS[GROUP]))
             prior = ['--strategy', 'fixed_single', '--checkpoint', active / 'best.pth']
             run(compare_prior_inference, [*live, *prior, '--output', data / 'evaluation'])
-            run(train_trends, [*live, *train_flags, '--resume', active / 'last.pth', '--epochs', 2])
+            eval_report = json.loads((data / 'evaluation' / 'report.json').read_text(encoding='utf-8'))
+            self.assertTrue(eval_report['baseline_check']['passed'])
+            run(train_trends, [*live, *flags, '--resume', active / 'last.pth', '--epochs', 2])
             report = json.loads((active / 'report.json').read_text(encoding='utf-8'))
             self.assertEqual(report['completed_epochs'], 2)
             self.assertEqual(report['test']['cascades'], 2)
-            with self.assertRaisesRegex(ValueError, 'Checkpoint retrieval setting'):
-                run(compare_prior_inference, [*base, *prior, '--output', data / 'missing'])
-            changed = data / 'changed.json'
-            changed.write_bytes(center_path.read_bytes() + b' ')
-            with self.assertRaisesRegex(ValueError, 'Checkpoint retrieval center fingerprint'):
-                run(compare_prior_inference, [*base, *prior, '--retrieval-center-cache', changed,
-                                               '--output', data / 'changed'])
+            shard = data / f'{COMBINATIONS[GROUP][0]}_overlay' / 'valid.npy'
+            with shard.open('ab') as handle:
+                handle.write(b'changed')
+            with self.assertRaisesRegex(ValueError, 'shard fingerprint differs'):
+                run(train_trends, [*live, *flags, '--resume', active / 'last.pth', '--epochs', 3])
 
 
 if __name__ == '__main__':

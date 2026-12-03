@@ -141,7 +141,7 @@ def get_non_pad_mask(seq):
 
 class MMCas(SpatiotemporalModel):
     def __init__(self, temporal_model, tweet_gnn, cascade_gnn, x_dim, y_dim,
-                 attribute_graph_direction='bidirectional'):
+                 attribute_graph_direction='bidirectional', image_feature_dim=512):
         super().__init__()
         if attribute_graph_direction not in ('outward', 'bidirectional'):
             raise ValueError('Unknown attribute graph direction')
@@ -168,6 +168,12 @@ class MMCas(SpatiotemporalModel):
         self.y_dim = y_dim
         self.cross_model = CrossModalAttention(y_dim)
         self.pred = Predictor(dim=self.temporal_model.hdim)
+        self.image_feature_dim = image_feature_dim
+        if image_feature_dim != 512:
+            # Keep initialization of the retained graph, ConCat and downstream parameters.
+            with torch.random.fork_rng(devices=[]):
+                self.image_mlp1 = MLP2(image_feature_dim, x_dim)
+                self.image_mlp2 = MLP2(image_feature_dim, y_dim)
 
     def encode_graph(self, cascade_local_data, cascade_global_data, mask, cascade_time_data, cascade_user_data,
                 cascade_text_data, \
@@ -175,6 +181,8 @@ class MMCas(SpatiotemporalModel):
                 cascade_label_data, cascade_id_data, cascade_pyG_data, t0, t1):
 
         B, N, L_i = mask_image_data.shape
+        if cascade_image_data.shape != (B, N, L_i, self.image_feature_dim):
+            raise ValueError('Image features do not match the frozen slots or encoder width')
 
         mask_tweet = torch.cat([mask_image_data], dim=-1).reshape(B * N, -1).sum(-1)
 
@@ -186,7 +194,7 @@ class MMCas(SpatiotemporalModel):
         cascade_user_feature_extact = self.user_extract1(cascade_user_feature[:, 0], cascade_user_feature[:, 1:-1],
                                                          cascade_user_feature[:, -1])
         cascade_text_feature = self.text_mlp1(cascade_text_data.reshape(B * N, -1))
-        cascade_image_feature = self.image_mlp1(cascade_image_data.reshape(B * N, -1, 512))
+        cascade_image_feature = self.image_mlp1(cascade_image_data.reshape(B * N, L_i, self.image_feature_dim))
 
         mask_image_data_f = mask_image_data.reshape(B * N, -1)
 
@@ -253,7 +261,7 @@ class MMCas(SpatiotemporalModel):
         mask_atten = torch.cat([mask_text, mask_image_data], dim=-1).reshape(B * N,
                                                                              -1).logical_not()
         cascade_text_feature2 = self.text_mlp2(cascade_text_data.reshape(B * N, -1))
-        cascade_image_feature2 = self.image_mlp2(cascade_image_data.reshape(B * N, -1, 512))
+        cascade_image_feature2 = self.image_mlp2(cascade_image_data.reshape(B * N, L_i, self.image_feature_dim))
 
         mm_features = torch.cat([cascade_text_feature2.unsqueeze(1), cascade_image_feature2], dim=1)
         mm_atten_features = self.cross_model(mm_features, mask_atten)
