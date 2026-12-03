@@ -210,12 +210,14 @@ class OfflineCenterModelTests(unittest.TestCase):
             self.assertFalse(torch.equal(initial[key], updated[key]))
             torch.testing.assert_close(updated[key], repeated[key], rtol=0, atol=0)
 
-    def test_import_and_formal_cpu_train_eval_resume(self):
+    def test_joint_content_formal_cpu_train_eval_resume(self):
         import numpy as np
         import torch
         from torch_geometric.data import Data
         from data_processing.follower_bins import prepare_records as prepare_followers
-        from tools import compare_prior_inference, train_trends
+        from data_processing.image_preprocessing import start_image_preprocessing, finish_image_preprocessing
+        from data_processing.joint_content import CONTENT_DIM, MODEL_ID, JointContentCache
+        from tools import compare_prior_inference, prepare_joint_content, train_trends
         from training.engine import dataset
 
         def run(entry, args):
@@ -226,7 +228,7 @@ class OfflineCenterModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / 'data', prefix='offline_center_smoke_') as folder:
             data = Path(folder)
             raw_path, global_path, follower_path, target_path = (data / name for name in
-                ('datasets.pkl', 'global_3600.pkl', 'follower_to3600_l6_v1.pkl', 'future_to3600_tp259200_k16_v1.pkl'))
+                ('datasets.pkl', 'global_3600.pkl', 'follower_to3600_l6_v1.pkl', 'future_to3600_tp259200_k7_v1.pkl'))
             ids = {'train': ['1', '2', '3', '4'], 'valid': ['5', '6'], 'test': ['7', '8']}
             raw = ({cid: [[cid, 'u', '', 'root', [], []],
                           [cid, 'u', cid + 'a', 'u', 500, 'post', [], []],
@@ -237,14 +239,14 @@ class OfflineCenterModelTests(unittest.TestCase):
             followers = prepare_followers(raw, 3600, user_schema='weibo')
             followers['source'] = source
             dump(follower_path, followers)
-            dump(target_path, prepare_records(raw[0], source, 3600, 259200, 16))
+            dump(target_path, prepare_records(raw[0], source, 3600, 259200, 7))
             dump(global_path, ([], {}, {cid: [int(cid), 1, split] for split in SPLITS for cid in ids[split]}, 1))
             for split, stem in SPLIT_FILES.items():
                 reverse = list(reversed(ids[split]))
                 dump(data / f'{stem}_3600.pkl',
                      [{'cascade_id': cid, 'events': raw[0][cid][:2], 'label': 1} for cid in reverse])
-                vectors = np.array([[float(cid)] * 16 for cid in reverse], dtype=np.float64)
-                dump(data / f'{stem}_t3600_center16_top30_maxseq100.pkl', vectors)
+                vectors = np.array([[float(cid)] * 7 for cid in reverse], dtype=np.float64)
+                dump(data / f'{stem}_t3600_center7_top30_maxseq100.pkl', vectors)
                 parts = [[] for _ in range(9)] + [1, 1, []]
                 for cid in ids[split]:
                     offsets = [[0.] * 40, [float(cid) / 100.] * 40]
@@ -264,28 +266,67 @@ class OfflineCenterModelTests(unittest.TestCase):
             center_path = data / 'center.json'
             write_output(center_path, payload)
             task = payload['task_config']
+            joint_path = data / 'joint'
+            finish_image_preprocessing(data, start_image_preprocessing(data, 'disabled', 3600, 259200, 100))
+            encoder = {'model_id': MODEL_ID, 'revision': 'a' * 40, 'frozen': True}
+
+            def encode(events):
+                self.assertTrue(all(not images for _, images in events))
+                return np.stack([np.full(CONTENT_DIM, .01 * len(text), dtype=np.float32) for text, _ in events])
+
+            args_cache = ['--graph-dir', data, '--global-cache', global_path,
+                          '--target-cache', target_path, '--verify-cache', joint_path]
+            prepare_joint_content.prepare_cache(data, raw_path, global_path, target_path,
+                                                joint_path, 'weibo', 100, None, encode, encoder, 3)
+            run(prepare_joint_content, [*args_cache, '--revision', 'a' * 40])
+            with self.assertRaisesRegex(ValueError, 'encoder revision differs'):
+                run(prepare_joint_content, [*args_cache, '--revision', 'b' * 40])
+            _, mode, _, identity = prepare_joint_content.baseline_identity(data, global_path, target_path, 100)
+            cache = JointContentCache(joint_path, task, 100, mode, identity)
+            with self.assertRaisesRegex(ValueError, 'event positions differ'):
+                cache.align('valid', [{'raw_cascade_id': cid, 'observed_positions_seconds': [(0, 0), (2, 500)]}
+                                      for cid in ids['valid']])
+            del cache
+
             args = SimpleNamespace(graph_data=data.name, follower_cache=follower_path, global_cache=global_path,
                                    target_cache=target_path, max_seq=100)
             ds = dataset(args, task, 'valid', retrieval_centers=payload['splits'])
-            self.assertEqual(ds[0][3], [5.] * 16)  # Model cache order is reversed relative to the imported files.
-            self.assertEqual(ds[1][3], [6.] * 16)
+            self.assertEqual(ds[0][3], [5.] * 7)  # Model cache order is reversed relative to the imported files.
+            self.assertEqual(ds[1][3], [6.] * 7)
 
             base = ['--graph-data', data.name, '--follower-cache', follower_path, '--global-cache', global_path,
-                    '--target-cache', target_path, '--future-bins', 16, '--batch-size', 2, '--device', 'cpu',
+                    '--target-cache', target_path, '--future-bins', 7, '--batch-size', 2, '--device', 'cpu',
                     '--log-every', 0]
+            without_joint = [*base, '--retrieval-center-cache', center_path]
+            with self.assertRaises(SystemExit) as missing_joint:
+                run(train_trends, without_joint)
+            self.assertEqual(missing_joint.exception.code, 2)
+            base.extend(['--joint-content-cache', joint_path])
             live = [*base, '--retrieval-center-cache', center_path]
             train_flags = ['--fusion', 'observed-follower', '--tpp-beta', '.13']
             active = data / 'run'
             run(train_trends, [*live, *train_flags, '--epochs', 1, '--output', active])
             best = torch.load(active / 'best.pth', map_location='cpu', weights_only=True)
             self.assertTrue(best['model_config']['retrieval_center_enabled'])
+            self.assertTrue(best['model_config']['joint_content_enabled'])
             self.assertGreater(best['state_dict']['retrieval_projection.weight'].abs().sum().item(), 0)
+            self.assertIn('joint_content', best['data_identity'])
+            names = best['state_dict']
+            self.assertIn('encoder.backbone.content_attribute.weight', names)
+            self.assertIn('encoder.backbone.content_temporal.weight', names)
+            self.assertFalse(any('backbone.image_mlp' in key or 'backbone.text_mlp' in key
+                                 or 'backbone.cross_model' in key for key in names))
             prior = ['--strategy', 'fixed_single', '--checkpoint', active / 'best.pth']
             run(compare_prior_inference, [*live, *prior, '--output', data / 'evaluation'])
             run(train_trends, [*live, *train_flags, '--resume', active / 'last.pth', '--epochs', 2])
             report = json.loads((active / 'report.json').read_text(encoding='utf-8'))
             self.assertEqual(report['completed_epochs'], 2)
             self.assertEqual(report['test']['cascades'], 2)
+            eval_report = json.loads((data / 'evaluation' / 'report.json').read_text(encoding='utf-8'))
+            self.assertTrue(eval_report['baseline_check']['passed'])
+            self.assertEqual(eval_report['joint_content_encoder']['revision'], 'a' * 40)
+            with self.assertRaisesRegex(ValueError, 'Checkpoint joint content setting'):
+                run(compare_prior_inference, [*without_joint, *prior, '--output', data / 'missing_joint'])
             with self.assertRaisesRegex(ValueError, 'Checkpoint retrieval setting'):
                 run(compare_prior_inference, [*base, *prior, '--output', data / 'missing'])
             changed = data / 'changed.json'
@@ -293,6 +334,10 @@ class OfflineCenterModelTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Checkpoint retrieval center fingerprint'):
                 run(compare_prior_inference, [*base, *prior, '--retrieval-center-cache', changed,
                                                '--output', data / 'changed'])
+            with (joint_path / 'valid.npy').open('ab') as handle:
+                handle.write(b'changed')
+            with self.assertRaisesRegex(ValueError, 'joint content shard fingerprint'):
+                run(train_trends, [*live, *train_flags, '--resume', active / 'last.pth', '--epochs', 3])
 
 
 if __name__ == '__main__':

@@ -13,12 +13,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from data_processing.future_labels import FutureLabelIndex, file_source, check_future_bins
 from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
+from data_processing.joint_content import CACHE_IDENTITY_KEY as JOINT_IDENTITY_KEY, JointContentCache
 from data_processing.retrieval_center import CACHE_IDENTITY_KEY, check_checkpoint_center, load_retrieval_centers
 from model.cumulative_ode import CumulativeODEError, MONOTONICITY_TOLERANCE
 from training.ode_diagnostics import ODEMonotonicityStats, save_ode_failure
 from training.config import (ObjectiveWeights, model_config, normalize_model_config, normalize_objective_weights,
                              DEFAULT_FUTURE_ODE_RTOL, DEFAULT_FUTURE_ODE_ATOL, DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
-                             DEFAULT_OBSERVED_OTREG_STRENGTH, DEFAULT_FUSION, FUSION_CHOICES)
+                             DEFAULT_OBSERVED_OTREG_STRENGTH)
 from training.engine import (seed_all, build_model, dataset, loader, initialize_on_training,
                               train_step, evaluate, checkpoint_payload, restore_rng, load_training_checkpoint)
 
@@ -32,10 +33,10 @@ def save_checkpoint(path, payload):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--route', choices=('variational',), default='variational')
-    parser.add_argument('--fusion', choices=FUSION_CHOICES, default=DEFAULT_FUSION,
-                        help='Observed condition fusion (default: %(default)s); use the same value on resume')
+    parser.add_argument('--fusion', choices=('observed-follower',), default='observed-follower')
     parser.add_argument('--target-cache', type=Path, required=True)
-    parser.add_argument('--retrieval-center-cache', type=Path)
+    parser.add_argument('--retrieval-center-cache', type=Path, required=True)
+    parser.add_argument('--joint-content-cache', type=Path, required=True, help='Verified 09 event-content cache directory')
     parser.add_argument('--future-bins', type=int, help='Check the target cache bin count when supplied')
     parser.add_argument('--graph-data', default='mmcas_Twitter')
     parser.add_argument('--follower-cache', type=Path, required=True)
@@ -76,13 +77,15 @@ def main():
         index = FutureLabelIndex(pickle.load(handle))
     task = index.config
     check_future_bins(task, args.future_bins)
-    saved = load_training_checkpoint(args.resume, device) if args.resume else None
+    # AdamW's non-capturable step counters must remain on CPU when resuming CUDA training.
+    saved = load_training_checkpoint(args.resume, 'cpu') if args.resume else None
     retrieval_enabled = args.retrieval_center_cache is not None
+    joint_enabled = args.joint_content_cache is not None
     resolved_model_config = model_config(args.route, task, future_ode_rtol=args.future_ode_rtol,
                                          future_ode_atol=args.future_ode_atol,
                                          attribute_graph_direction=args.attribute_graph_direction,
                                          observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion,
-                                         retrieval_center_enabled=retrieval_enabled)
+                                         retrieval_center_enabled=retrieval_enabled, joint_content_enabled=joint_enabled)
     image_record = read_image_preprocessing(Path('data') / args.graph_data, index.source, task, args.max_seq)
     args.image_mode = image_record['image_mode'] if image_record else 'unrecorded'
     # Test fingerprints document input provenance without using test targets for selection.
@@ -99,6 +102,10 @@ def main():
     centers = None
     if retrieval_enabled:
         centers, identity[CACHE_IDENTITY_KEY] = load_retrieval_centers(args.retrieval_center_cache, task, identity)
+    args.joint_cache = None
+    if joint_enabled:
+        args.joint_cache = JointContentCache(args.joint_content_cache, task, args.max_seq, args.image_mode, identity)
+        identity[JOINT_IDENTITY_KEY] = args.joint_cache.identity
     if saved is not None:
         saved_model_config = normalize_model_config(saved['model_config'])
         check_checkpoint_center(saved_model_config, saved['data_identity'], identity)
@@ -114,7 +121,7 @@ def main():
                         future_ode_atol=args.future_ode_atol,
                         attribute_graph_direction=args.attribute_graph_direction,
                         observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion,
-                        retrieval_center_enabled=retrieval_enabled)
+                        retrieval_center_enabled=retrieval_enabled, joint_content_enabled=joint_enabled)
     model.head.record_finite_decreases = True
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     generator = torch.Generator().manual_seed(args.seed)
@@ -163,6 +170,10 @@ def main():
                 'popularity_target': 'reposts in (To,Tp]', 'training_prediction_source': 'posterior',
                 'evaluation_prediction_source': 'prior', 'evaluation_samples': 1,
                 'train_cascades': len(train_ds), 'valid_cascades': len(valid_ds)}
+    if joint_enabled:
+        run_info['joint_content'] = {'directory': str(args.joint_content_cache.resolve()),
+                                     'dimension': args.joint_cache.manifest['dimension'],
+                                     'encoder': args.joint_cache.manifest['encoder']}
     (output / ('resume_config.json' if args.resume else 'run_config.json')).write_text(
         json.dumps(run_info, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps({'output': str(output), **run_info}, ensure_ascii=False), flush=True)

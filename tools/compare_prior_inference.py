@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from data_processing.future_labels import FutureLabelIndex, file_source, check_future_bins
 from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
+from data_processing.joint_content import CACHE_IDENTITY_KEY as JOINT_IDENTITY_KEY, JointContentCache
 from data_processing.retrieval_center import CACHE_IDENTITY_KEY, check_checkpoint_center, load_retrieval_centers
 from training.config import model_config, normalize_model_config
 
@@ -29,6 +30,7 @@ def main():
     parser.add_argument('--follower-cache', type=Path, required=True)
     parser.add_argument('--target-cache', type=Path, required=True)
     parser.add_argument('--retrieval-center-cache', type=Path)
+    parser.add_argument('--joint-content-cache', type=Path, help='Original verified 09 event-content cache directory')
     parser.add_argument('--future-bins', type=int, help='Check the target cache bin count when supplied')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--batch-size', type=int, help='Defaults to the checkpoint training batch size')
@@ -68,8 +70,11 @@ def main():
     if config != model_config(saved['route'], task, future_ode_rtol=config['rtol'], future_ode_atol=config['atol'],
                               attribute_graph_direction=config['attribute_graph_direction'],
                               observed_otreg_strength=config['observed_otreg_strength'], fusion=config['fusion'],
-                              retrieval_center_enabled=config['retrieval_center_enabled']):
+                              retrieval_center_enabled=config['retrieval_center_enabled'],
+                              joint_content_enabled=config['joint_content_enabled']):
         raise ValueError('Unsupported checkpoint model configuration')
+    if config['joint_content_enabled'] != (args.joint_content_cache is not None):
+        raise ValueError('Checkpoint joint content setting differs from --joint-content-cache')
     args.max_seq = saved['training_config']['max_seq']
     args.batch_size = args.batch_size or saved['training_config']['batch_size']
     seed = saved['training_config']['seed']
@@ -91,6 +96,10 @@ def main():
     if args.retrieval_center_cache is not None:
         centers, actual_identity[CACHE_IDENTITY_KEY] = load_retrieval_centers(
             args.retrieval_center_cache, task, actual_identity)
+    args.joint_cache = None
+    if args.joint_content_cache is not None:
+        args.joint_cache = JointContentCache(args.joint_content_cache, task, args.max_seq, args.image_mode, actual_identity)
+        actual_identity[JOINT_IDENTITY_KEY] = args.joint_cache.identity
     check_checkpoint_center(config, saved['data_identity'], actual_identity)
     check_identity(saved['data_identity'], actual_identity)
 
@@ -98,7 +107,8 @@ def main():
     model = build_model(saved['route'], task, device, future_ode_rtol=config['rtol'], future_ode_atol=config['atol'],
                         attribute_graph_direction=config['attribute_graph_direction'],
                         observed_otreg_strength=config['observed_otreg_strength'], fusion=config['fusion'],
-                        retrieval_center_enabled=config['retrieval_center_enabled'])
+                        retrieval_center_enabled=config['retrieval_center_enabled'],
+                        joint_content_enabled=config['joint_content_enabled'])
     model.head.record_finite_decreases = any('train_ode_monotonicity' in row for row in saved.get('history', []))
     model.load_state_dict(saved['state_dict'], strict=True)
     ds = dataset(args, task, args.split, retrieval_centers=centers)
@@ -146,6 +156,8 @@ def main():
               'metric_ratios_are_percentages': False,
               'baseline_check': baseline_check, 'profile': profile, 'strategies': results,
               'strategy_selection': 'Compare validation metrics and cost; no automatic winner is chosen.'}
+    if args.joint_cache is not None:
+        report['joint_content_encoder'] = args.joint_cache.manifest['encoder']
     (args.output / 'report.json').write_text(
         json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
     summary = {name: {'log2_msle': result['metrics']['log2']['msle'],

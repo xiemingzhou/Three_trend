@@ -30,18 +30,19 @@ def build_model(route, task, device, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
                 future_ode_atol=DEFAULT_FUTURE_ODE_ATOL,
                 attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                 observed_otreg_strength=DEFAULT_OBSERVED_OTREG_STRENGTH,
-                fusion=DEFAULT_FUSION, retrieval_center_enabled=False):
+                fusion=DEFAULT_FUSION, retrieval_center_enabled=False, joint_content_enabled=False):
     return build_variational_popularity_model(**model_config(route, task,
         future_ode_rtol=future_ode_rtol, future_ode_atol=future_ode_atol,
         attribute_graph_direction=attribute_graph_direction,
         observed_otreg_strength=observed_otreg_strength, fusion=fusion,
-        retrieval_center_enabled=retrieval_center_enabled)).to(device)
+        retrieval_center_enabled=retrieval_center_enabled, joint_content_enabled=joint_content_enabled)).to(device)
 
 
 def dataset(args, task, split, *, retrieval_centers=None):
     observed = FollowerCascadeData(SimpleNamespace(data=args.graph_data), args.follower_cache,
                                   args.global_cache, split=split,
-                                  observation_time=f'{task["observation_seconds"]:g}', seq_len=args.max_seq)
+                                  observation_time=f'{task["observation_seconds"]:g}', seq_len=args.max_seq,
+                                  joint_cache=getattr(args, 'joint_cache', None))
     if (getattr(args, 'image_mode', None) == 'disabled'
             and any(mask.any().item() for mask in observed.base.mask_image_data)):
         raise ValueError('Disabled-image run contains active image slots in graph cache')
@@ -61,8 +62,8 @@ def prepare_inputs(batch, route, device):
     if route != 'variational':
         raise ValueError('Only the variational popularity route is supported')
     features = {'cascade_local_data', 'cascade_global_data', 'cascade_time_data',
-                'cascade_user_data', 'cascade_text_data', 'cascade_image_data'}
-    inputs = {k: v.to(device=device, dtype=torch.float32) if k in features
+                'cascade_user_data', 'cascade_text_data', 'cascade_image_data', 'cascade_content_data'}
+    inputs = {k: v.to(device=device, dtype=torch.float32) if k in features and v is not None
               else v.to(device) if torch.is_tensor(v) else copy.deepcopy(v)
               for k, v in batch['model_inputs'].items()}
     forbidden = {'cascade_label_data', 'target_bins', 'targets', 'future_bin_counts',
@@ -211,7 +212,8 @@ def checkpoint_payload(model, optimizer, route, task, source, weights, generator
                                          future_ode_atol=model.head.atol,
                                          attribute_graph_direction=graph_direction,
                                          observed_otreg_strength=strength, fusion=fusion,
-                                         retrieval_center_enabled=model.retrieval_projection is not None),
+                                         retrieval_center_enabled=model.retrieval_projection is not None,
+                                         joint_content_enabled=getattr(backbone, 'joint_content_enabled', False)),
             'task_config': task, 'source': source,
             'objective_weights': weights.to_dict(), 'state_dict': model.state_dict(),
             'optimizer_state_dict': optimizer.state_dict(), 'device': str(device),

@@ -2,13 +2,15 @@
 import pickle
 import torch
 from data_processing.follower_bins import SCHEMA_VERSION, FEATURE_NAMES, precise_id
+from data_processing.joint_content import CONTENT_DIM
 from .datasets import CascadeData, spatiotemporal_events_collate_fn
 
 
 class FollowerCascadeData(torch.utils.data.Dataset):
     def __init__(self, args, follower_cache, global_cache, split='train',
-                 observation_time='10800', seq_len=100, x_dim=40):
-        self.base = CascadeData(args, split, observation_time, seq_len, x_dim)
+                 observation_time='10800', seq_len=100, x_dim=40, *, joint_cache=None):
+        self.base = CascadeData(args, split, observation_time, seq_len, x_dim,
+                                joint_content_enabled=joint_cache is not None)
         with open(follower_cache, 'rb') as handle:
             payload = pickle.load(handle)
         if payload['schema_version'] != SCHEMA_VERSION:
@@ -45,12 +47,14 @@ class FollowerCascadeData(torch.utils.data.Dataset):
             if actual.shape != expected.shape or not torch.allclose(actual, expected, atol=1e-7, rtol=1e-6):
                 raise ValueError(f'Graph/sidecar observed-event time alignment mismatch for {raw_id}')
             self.rows.append(row)
+        self.joint_content = None if joint_cache is None else joint_cache.align(split, self.rows)
 
     def __len__(self):
         return len(self.base)
 
     def __getitem__(self, index):
-        return self.base[index], self.rows[index]
+        item = self.base[index], self.rows[index]
+        return item if self.joint_content is None else (*item, self.joint_content[index])
 
 
 def follower_collate_fn(items):
@@ -68,7 +72,16 @@ def follower_collate_fn(items):
     for i, row in enumerate(rows):
         x[i, :lengths[i]] = torch.tensor(row['fans_x'], dtype=torch.float32)
         valid[i, :lengths[i]] = torch.tensor(row['fans_valid'], dtype=torch.bool)
-    return {'model_inputs': dict(zip(names, base)),
+    model_inputs = dict(zip(names, base))
+    if len(items[0]) == 3:
+        content = torch.zeros((*model_inputs['mask'].shape, CONTENT_DIM), dtype=torch.float32)
+        for i, (_, _, vectors) in enumerate(items):
+            count = items[i][0][0].shape[0]
+            if vectors.shape != (count, CONTENT_DIM):
+                raise ValueError('Joint content batch row differs from its observed graph events')
+            content[i, :count] = torch.from_numpy(vectors.copy())
+        model_inputs['cascade_content_data'] = content
+    return {'model_inputs': model_inputs,
             'fans_x': x, 'fans_valid': valid,
             'fans_observed': torch.tensor([r['fans_observed'] for r in rows], dtype=torch.bool),
             'raw_cascade_ids': [r['raw_cascade_id'] for r in rows],

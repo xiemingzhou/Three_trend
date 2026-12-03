@@ -9,7 +9,8 @@ import random
 
 class CascadeData(torch.utils.data.Dataset):
 
-    def __init__(self, args, split="train", observation_time="1800", seq_len=100, x_dim=40):
+    def __init__(self, args, split="train", observation_time="1800", seq_len=100, x_dim=40, *,
+                 joint_content_enabled=False):
         assert split in ["train", "valid", "test"]
         self.split = split
         data = args.data
@@ -29,8 +30,10 @@ class CascadeData(torch.utils.data.Dataset):
         s_offset = torch.tensor([0, 0, 0, 1])       # id, follow_num, type
         self.cascade_user_data = [torch.tensor(seq) + s_offset for seq in cascade_user_data]
 
-        self.cascade_text_data = [torch.tensor(seq).squeeze(-2) for seq in cascade_text_data]
-        self.cascade_image_data = [torch.tensor(seq).squeeze(-2) for seq in cascade_image_data]
+        self.cascade_text_data = (None if joint_content_enabled else
+                                  [torch.tensor(seq).squeeze(-2) for seq in cascade_text_data])
+        self.cascade_image_data = (None if joint_content_enabled else
+                                   [torch.tensor(seq).squeeze(-2) for seq in cascade_image_data])
 
 
         self.cascade_id_data = torch.tensor(cascade_id_data)
@@ -69,9 +72,11 @@ class CascadeData(torch.utils.data.Dataset):
         )
 
     def __getitem__(self, index):
+        text = None if self.cascade_text_data is None else self.cascade_text_data[index]
+        images = None if self.cascade_image_data is None else self.cascade_image_data[index]
         return (self.cascade_local_data[index], self.cascade_global_data[index], self.cascade_pyG_data[index],
-                self.cascade_time_data[index], self.cascade_user_data[index], self.cascade_text_data[index],
-                self.cascade_image_data[index],  self.cascade_id_data[index],
+                self.cascade_time_data[index], self.cascade_user_data[index], text,
+                images, self.cascade_id_data[index],
                 self.cascade_label_data[index], self.mask_image_data[index])
 
 
@@ -125,11 +130,12 @@ def spatiotemporal_events_collate_fn(data):
     cascade_time_data = padded_process(cascade_time_data)
     cascade_time_data = cascade_time_data.squeeze(-1)
     cascade_user_data = padded_process(cascade_user_data)
-    cascade_text_data = padded_process(cascade_text_data)
-    mask_image_data = padded_process(mask_image_data)
-
-
-    cascade_image_data = padded_image_process(cascade_image_data)
+    if cascade_text_data[0] is None:
+        cascade_text_data, cascade_image_data, mask_image_data = None, None, None
+    else:
+        cascade_text_data = padded_process(cascade_text_data)
+        mask_image_data = padded_process(mask_image_data)
+        cascade_image_data = padded_image_process(cascade_image_data)
 
 
     mask = torch.stack([torch.cat([torch.ones(seq_len), torch.zeros(max_len - seq_len)], dim=0) for seq_len in lengths])

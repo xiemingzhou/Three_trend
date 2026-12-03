@@ -10,6 +10,8 @@ from sklearn.preprocessing import StandardScaler
 import numpy as np
 from torch_geometric.data import Data, Batch
 
+from data_processing.joint_content import CONTENT_DIM
+
 
 class UserAttributesModel_final(nn.Module):
     def __init__(self, embedding_dim=10):
@@ -141,7 +143,7 @@ def get_non_pad_mask(seq):
 
 class MMCas(SpatiotemporalModel):
     def __init__(self, temporal_model, tweet_gnn, cascade_gnn, x_dim, y_dim,
-                 attribute_graph_direction='bidirectional'):
+                 attribute_graph_direction='bidirectional', joint_content_enabled=False):
         super().__init__()
         if attribute_graph_direction not in ('outward', 'bidirectional'):
             raise ValueError('Unknown attribute graph direction')
@@ -168,15 +170,36 @@ class MMCas(SpatiotemporalModel):
         self.y_dim = y_dim
         self.cross_model = CrossModalAttention(y_dim)
         self.pred = Predictor(dim=self.temporal_model.hdim)
+        self.joint_content_enabled = joint_content_enabled
+        if joint_content_enabled:
+            # Preserve the initialization stream of retained baseline components.
+            # A zero embedding for absent content remains zero in both projections.
+            del self.text_mlp1, self.image_mlp1, self.text_mlp2, self.image_mlp2, self.cross_model
+            with torch.random.fork_rng(devices=[]):
+                self.content_attribute = nn.Linear(CONTENT_DIM, x_dim, bias=False)
+                self.content_temporal = nn.Linear(CONTENT_DIM, y_dim, bias=False)
 
     def encode_graph(self, cascade_local_data, cascade_global_data, mask, cascade_time_data, cascade_user_data,
                 cascade_text_data, \
                 cascade_image_data, mask_image_data, \
-                cascade_label_data, cascade_id_data, cascade_pyG_data, t0, t1):
+                cascade_label_data, cascade_id_data, cascade_pyG_data, t0, t1, *, cascade_content_data=None):
 
-        B, N, L_i = mask_image_data.shape
-
-        mask_tweet = torch.cat([mask_image_data], dim=-1).reshape(B * N, -1).sum(-1)
+        B, N = mask.shape
+        if (cascade_content_data is not None) != self.joint_content_enabled:
+            raise ValueError('Joint content input must match the model configuration')
+        if self.joint_content_enabled:
+            if (cascade_content_data.shape != (B, N, CONTENT_DIM)
+                    or not torch.is_floating_point(cascade_content_data)
+                    or not torch.isfinite(cascade_content_data).all()):
+                raise ValueError('Expected finite joint content [B,N,2048]')
+            content = cascade_content_data.reshape(B * N, CONTENT_DIM)
+            cascade_content_feature = F.relu(self.content_attribute(content))
+            image_slots = 0
+        else:
+            image_slots = mask_image_data.size(-1)
+            mask_image_data_f = mask_image_data.reshape(B * N, image_slots)
+            cascade_content_feature = self.text_mlp1(cascade_text_data.reshape(B * N, -1))
+            cascade_image_feature = self.image_mlp1(cascade_image_data.reshape(B * N, -1, 512))
 
         _ = t0 + t1 - t0 - t1
 
@@ -185,29 +208,21 @@ class MMCas(SpatiotemporalModel):
         cascade_user_feature = cascade_user_data.reshape(B * N, -1)
         cascade_user_feature_extact = self.user_extract1(cascade_user_feature[:, 0], cascade_user_feature[:, 1:-1],
                                                          cascade_user_feature[:, -1])
-        cascade_text_feature = self.text_mlp1(cascade_text_data.reshape(B * N, -1))
-        cascade_image_feature = self.image_mlp1(cascade_image_data.reshape(B * N, -1, 512))
-
-        mask_image_data_f = mask_image_data.reshape(B * N, -1)
-
         mask_f = mask.reshape(B * N)
 
         all_tweet_graph = []
         for i in range(B * N):
-            node_num = int(mask_tweet[i].item() + 4)  #
-
             if mask_f[i]:
-                edge1 = torch.zeros(1, node_num - 1)
-                edge2 = torch.arange(1, node_num, 1).unsqueeze(0)
-                edge_index_s = torch.cat([edge1, edge2], dim=0).long()
+                features = [cascade_local_feature[i], cascade_global_feature[i],
+                            cascade_user_feature_extact[i], cascade_content_feature[i]]
+                for j in range(image_slots):
+                    if mask_image_data_f[i, j]:
+                        features.append(cascade_image_feature[i, j])
+                x_s = torch.stack(features)
+                edge2 = torch.arange(1, len(features), dtype=torch.long, device=x_s.device)
+                edge_index_s = torch.stack((torch.zeros_like(edge2), edge2))
                 if self.attribute_graph_direction == 'bidirectional':
                     edge_index_s = torch.cat((edge_index_s, edge_index_s.flip(0)), dim=1)
-                x_s = torch.cat([cascade_local_feature[i].unsqueeze(0), cascade_global_feature[i].unsqueeze(0),
-                                 cascade_user_feature_extact[i].unsqueeze(0), cascade_text_feature[i].unsqueeze(0)],
-                                dim=0)
-                for j in range(L_i):
-                    if mask_image_data_f[i][j]:
-                        x_s = torch.cat([x_s, cascade_image_feature[i][j].unsqueeze(0)], dim=0)
 
                 tweet_graph = Data(x=x_s, edge_index=edge_index_s)
                 tweet_graph.validate(raise_on_error=True)
@@ -249,22 +264,21 @@ class MMCas(SpatiotemporalModel):
         new_cascade_local_feature = self.cg_back(new_cascade_local_feature)
         new_cascade_global_feature = self.gg_back(cascade_global_feature).reshape(B, N, -1)
 
-        mask_text = torch.ones((B, N, 1)).to(mask_image_data)
-        mask_atten = torch.cat([mask_text, mask_image_data], dim=-1).reshape(B * N,
-                                                                             -1).logical_not()
-        cascade_text_feature2 = self.text_mlp2(cascade_text_data.reshape(B * N, -1))
-        cascade_image_feature2 = self.image_mlp2(cascade_image_data.reshape(B * N, -1, 512))
-
-        mm_features = torch.cat([cascade_text_feature2.unsqueeze(1), cascade_image_feature2], dim=1)
-        mm_atten_features = self.cross_model(mm_features, mask_atten)
-        mm_atten_features = mm_atten_features[:, 0, :]
-        mm_atten_features = mm_atten_features.reshape(B, N, -1)
+        if self.joint_content_enabled:
+            content_features = F.relu(self.content_temporal(content)).reshape(B, N, -1)
+        else:
+            mask_text = torch.ones((B, N, 1)).to(mask_image_data)
+            mask_atten = torch.cat([mask_text, mask_image_data], dim=-1).reshape(B * N, -1).logical_not()
+            cascade_text_feature2 = self.text_mlp2(cascade_text_data.reshape(B * N, -1))
+            cascade_image_feature2 = self.image_mlp2(cascade_image_data.reshape(B * N, -1, 512))
+            mm_features = torch.cat([cascade_text_feature2.unsqueeze(1), cascade_image_feature2], dim=1)
+            content_features = self.cross_model(mm_features, mask_atten)[:, 0, :].reshape(B, N, -1)
         cascade_user_feature = cascade_user_data.reshape(B * N, -1)
         cascade_user_feature_extact2 = self.user_extract2(cascade_user_feature[:, 0], cascade_user_feature[:, 1:-1],
                                                           cascade_user_feature[:, -1])
 
         spatial_events = torch.cat(
-            [new_cascade_local_feature, new_cascade_global_feature, mm_atten_features,
+            [new_cascade_local_feature, new_cascade_global_feature, content_features,
              cascade_user_feature_extact2.reshape(B, N, -1)], dim=-1)
 
         # Mask again after biased projections; padding is not a graph node.
@@ -279,11 +293,12 @@ class MMCas(SpatiotemporalModel):
     def encode_observed(self, cascade_local_data, cascade_global_data, mask, cascade_time_data,
                         cascade_user_data, cascade_text_data, cascade_image_data,
                         mask_image_data, cascade_label_data, cascade_id_data,
-                        cascade_pyG_data, t0, t1):
+                        cascade_pyG_data, t0, t1, *, cascade_content_data=None):
         encoded = self.encode_graph(
             cascade_local_data, cascade_global_data, mask, cascade_time_data,
             cascade_user_data, cascade_text_data, cascade_image_data, mask_image_data,
-            cascade_label_data, cascade_id_data, cascade_pyG_data, t0, t1)
+            cascade_label_data, cascade_id_data, cascade_pyG_data, t0, t1,
+            cascade_content_data=cascade_content_data)
         temporal_result = self._temporal_logprob(
             cascade_time_data, encoded['spatial_events'], encoded['node_mask'], t0, t1)
         h_obs, integral = temporal_result[:2]
@@ -300,11 +315,12 @@ class MMCas(SpatiotemporalModel):
     def forward(self, cascade_local_data, cascade_global_data, mask, cascade_time_data,
                 cascade_user_data, cascade_text_data, cascade_image_data,
                 mask_image_data, cascade_label_data, cascade_id_data,
-                cascade_pyG_data, t0, t1):
+                cascade_pyG_data, t0, t1, *, cascade_content_data=None):
         encoded = self.encode_observed(
             cascade_local_data, cascade_global_data, mask, cascade_time_data,
             cascade_user_data, cascade_text_data, cascade_image_data, mask_image_data,
-            cascade_label_data, cascade_id_data, cascade_pyG_data, t0, t1)
+            cascade_label_data, cascade_id_data, cascade_pyG_data, t0, t1,
+            cascade_content_data=cascade_content_data)
         time_emb = encoded['h_obs']
         pre_label = self.pred(time_emb)
 
