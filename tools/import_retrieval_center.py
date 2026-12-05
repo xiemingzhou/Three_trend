@@ -1,6 +1,7 @@
 """Import offline Top-30 centers for the task in the target cache."""
 import argparse
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import pickle
@@ -15,12 +16,29 @@ from data_processing.retrieval_center import SCHEMA, TOP_K, validate_center_vect
 
 SPLIT_FILES = {'train': 'train', 'valid': 'val', 'test': 'test'}
 RETRIEVAL_MAX_SEQ = 100
+NUMPY_CENTER_PICKLE_ALIASES = {
+    ('numpy._core.multiarray', '_reconstruct'): 'numpy.core.multiarray',
+    ('numpy._core.numeric', '_frombuffer'): 'numpy.core.numeric',
+}
 
 
-def read_pickle(path):
+class CenterUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        try:
+            return super().find_class(module, name)
+        except ModuleNotFoundError as error:
+            # NumPy 2 exports arrays under _core; NumPy 1 provides the same constructors under core.
+            legacy_module = NUMPY_CENTER_PICKLE_ALIASES.get((module, name))
+            if legacy_module is None or error.name not in ('numpy._core', module):
+                raise
+        return super().find_class(legacy_module, name)
+
+
+def read_pickle(path, *, center=False):
     content = path.read_bytes()
     fingerprint = {'sha256': hashlib.sha256(content).hexdigest(), 'bytes': len(content)}
-    return pickle.loads(content), fingerprint
+    payload = CenterUnpickler(BytesIO(content)).load() if center else pickle.loads(content)
+    return payload, fingerprint
 
 
 def bind_center_ids(split, ids, vectors, expected_ids):
@@ -117,7 +135,7 @@ def import_centers(source_dir, target_cache, global_cache, retrieval_variant=Non
 
     splits, sources = {}, {}
     for split, center_path in paths.items():
-        center, center_source = read_pickle(center_path)
+        center, center_source = read_pickle(center_path, center=True)
         sources[split] = {'center': {'path': str(center_path), **center_source}}
         if variant is not None or isinstance(center, dict):
             import numpy as np
