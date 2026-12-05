@@ -2,12 +2,14 @@
 import importlib.util
 from pathlib import Path
 import pickle
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from data_processing.future_labels import make_config, prepare_records
 from data_processing.retrieval_center import load_retrieval_centers
-from tools.import_retrieval_center import SPLIT_FILES, exported_center_paths, import_centers, write_output
+from tools.import_retrieval_center import SPLIT_FILES, exported_center_paths, import_centers, read_pickle, write_output
 
 
 def dump(path, value):
@@ -74,6 +76,20 @@ class RetrievalExportImportTests(unittest.TestCase):
             import_centers(self.window, self.target, self.global_cache, 'VLM2Vec')
         with self.assertRaisesRegex(FileNotFoundError, 'no .*GraphWave'):
             import_centers(self.window, self.target, self.global_cache, 'GraphWave')
+
+    def test_reads_numpy2_array_constructors_when_only_numpy1_paths_are_available(self):
+        from importlib import import_module
+
+        numeric = import_module('numpy.core.numeric')
+        multiarray = import_module('numpy.core.multiarray')
+        path = self.window / 'numpy2_globals.pkl'
+        path.write_bytes(b'(cnumpy._core.numeric\n_frombuffer\ncnumpy._core.multiarray\n_reconstruct\nt.')
+        missing = {'numpy._core.numeric': None, 'numpy._core.multiarray': None}
+        with patch.dict(sys.modules, missing):
+            with self.assertRaises(ModuleNotFoundError):
+                read_pickle(path)
+            payload, _ = read_pickle(path, center=True)
+        self.assertEqual(payload, (numeric._frombuffer, multiarray._reconstruct))
 
     def test_rejects_wrong_window_width_and_imprecise_query_ids(self):
         self.export('Qwen3')

@@ -8,6 +8,8 @@
 
 当前交付位于 `Three_trend_cache/data/<窗口>/retrieval/`，每组包含 `{train,val,test}_t{To}_n{K}_retrieval_top30_{variant}_maxseq100_total_center.pkl` 三份文件。导入器读取文件中的 `query_ids` 和 `[N,K]` 的 `center`，逐 split 与 global 的原始 ID 集合核对。`n{K}` 是未来分箱数，近邻数固定为 30。`val` 写入 JSON 的 `valid`。
 
+`xmz_concat` 可继续使用 NumPy 1.26.4。导入器在读取由 NumPy 2 生成的 center PKL 时兼容其数组序列化路径，训练仍读取导入后的 JSON。
+
 `--source-dir` 可指向窗口目录或其 `retrieval/` 子目录。用 `--retrieval-variant Qwen3` 或 `--retrieval-variant VLM2Vec` 按文件名选择一套来源。匹配多种来源时必须显式选择。省略该参数时，窗口目录内已有的同窗口同分箱历史 center 仍优先，随后才查找 `retrieval/`。导入器校验窗口目录的 `To`、`Tp`、矩阵宽度和三份文件的 ID，全程使用同一选择。输出 JSON 记录来源标签、逐文件指纹和目标标签指纹，继续用 `--retrieval-center-cache` 传入训练或评估。
 
 下面以 151 上 Twitter A 1h→72h 的 K=32、Qwen3 为例。在已检出含导入器适配提交的仓库根目录执行。158 上将两处 `/mnt/share` 换成 `/mnt/network_data`。执行账号须能读取三份 PKL，并且同窗口已有对应 K 的正式 `future_to..._k..._v1.pkl`。
