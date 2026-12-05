@@ -4,7 +4,32 @@
 
 158 上已有的三份 `{train,val,test}_t3600_center16_top30_maxseq100.pkl` 分别含 17,248、3,696、3,695 行，文件内的 `cascade_ids` 与 `centers` 按行对应。导入时直接读取这些 ID。旧版裸矩阵沿用同批 `{train,val,test}_3600.pkl` 的行序来绑定 ID。两种输入都写成同样的按 ID 查找的 JSON，并记录来源文件及标签、全局映射指纹。先由 ConCat 和粉丝 TCN 的两路门控得到 `c`，再用零初始化的可训练 `Linear(K, 64)` 加上检索信息。训练和先验预测都使用增强后的条件。
 
-## 158 拉取和一次性导入
+## 从共享盘 `retrieval/` 导入
+
+当前交付位于 `Three_trend_cache/data/<窗口>/retrieval/`，每组包含 `{train,val,test}_t{To}_n{K}_retrieval_top30_{variant}_maxseq100_total_center.pkl` 三份文件。导入器读取文件中的 `query_ids` 和 `[N,K]` 的 `center`，逐 split 与 global 的原始 ID 集合核对。`n{K}` 是未来分箱数，近邻数固定为 30。`val` 写入 JSON 的 `valid`。
+
+`--source-dir` 可指向窗口目录或其 `retrieval/` 子目录。用 `--retrieval-variant Qwen3` 或 `--retrieval-variant VLM2Vec` 按文件名选择一套来源。匹配多种来源时必须显式选择。省略该参数时，窗口目录内已有的同窗口同分箱历史 center 仍优先，随后才查找 `retrieval/`。导入器校验窗口目录的 `To`、`Tp`、矩阵宽度和三份文件的 ID，全程使用同一选择。输出 JSON 记录来源标签、逐文件指纹和目标标签指纹，继续用 `--retrieval-center-cache` 传入训练或评估。
+
+下面以 151 上 Twitter A 1h→72h 的 K=32、Qwen3 为例。在已检出含导入器适配提交的仓库根目录执行。158 上将两处 `/mnt/share` 换成 `/mnt/network_data`。执行账号须能读取三份 PKL，并且同窗口已有对应 K 的正式 `future_to..._k..._v1.pkl`。
+
+```bash
+PROJECTS=/mnt/share/personal_space/xiemingzhou/projects
+TRAIN_PY=/mnt/share/personal_space/xiemingzhou/envs/xmz_concat/bin/python
+GRAPH=twitter_A_images_o3600_p259200
+CACHE="$PROJECTS/Three_trend_cache/data/$GRAPH"
+K=32
+VARIANT=Qwen3
+CENTER="outputs/retrieval_centers/${GRAPH}_k${K}_top30_${VARIANT}_maxseq100.json"
+"$TRAIN_PY" -B tools/import_retrieval_center.py \
+  --source-dir "$CACHE/retrieval" --retrieval-variant "$VARIANT" \
+  --global-cache "$CACHE/global_3600.pkl" \
+  --target-cache "$CACHE/future_to3600_tp259200_k${K}_v1.pkl" \
+  --output "$CENTER"
+```
+
+同一目录里的 `*_maxseq100.pkl` 保存检索明细，`future_nK/` 保存检索生成侧的近邻轨迹输入。训练用的正式未来标签仍由 `--target-cache` 指定。换用新 center 时使用新文件名，续训继续传入原运行使用的 JSON。
+
+## 158 拉取与历史缓存导入
 
 登录 158。在 Bash 执行。代码、导入输出和训练日志放在实验项目目录里，原数据通过软链接读取。下面的 `K=16` 使用当地产出的带 ID 文件。复现先前 K=7 实验时改成 `K=7`，并使用该次导入的 JSON 或备齐对应的旧版输入文件。
 
@@ -41,7 +66,7 @@ mkdir -p data outputs/retrieval_centers &&
 
 导入成功时输出实际 `future_bins`，三个 split 的行数分别应为 `17248`、`3696` 和 `3695`。已有同一份 JSON 时可复用。新产物使用新的输出文件名。
 
-新版离线检索交付 `{train,val,test}_t{To}_center_k{K}_top30.pkl`。每个文件是逐行的 `{'cascade_id': 原始ID, 'center': K维向量}` 列表。Twitter 和微博都可用同一条导入命令，`To` 和 `K` 由 `--target-cache` 读取。请将来源目录、目标缓存和 global 缓存指向同一窗口。新版文件缺少任何一个 split 都会报错，待三份齐全后再导入。历史的 `center{K}_top30_maxseq100.pkl` 仍可导入。正在续训的任务继续传原有 JSON。
+另一种历史交付为 `{train,val,test}_t{To}_center_k{K}_top30.pkl`。每个文件是逐行的 `{'cascade_id': 原始ID, 'center': K维向量}` 列表。Twitter 和微博都可用同一条导入命令，`To` 和 `K` 由 `--target-cache` 读取。请将来源目录、目标缓存和 global 缓存指向同一窗口。三份 split 齐全后再导入。
 
 微博 0.5h→24h、K=7 在 158 的导入示例。在本分支仓库根目录执行，预期三组分别为 3,923、840、840 条。
 
