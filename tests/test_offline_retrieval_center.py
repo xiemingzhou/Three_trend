@@ -228,7 +228,7 @@ class OfflineCenterModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / 'data', prefix='offline_center_smoke_') as folder:
             data = Path(folder)
             raw_path, global_path, follower_path, target_path = (data / name for name in
-                ('datasets.pkl', 'global_3600.pkl', 'follower_to3600_l6_v1.pkl', 'future_to3600_tp259200_k7_v1.pkl'))
+                ('datasets.pkl', 'global_3600.pkl', 'follower_to3600_l6_v1.pkl', 'future_to3600_tp259200_k8_v1.pkl'))
             ids = {'train': ['1', '2', '3', '4'], 'valid': ['5', '6'], 'test': ['7', '8']}
             raw = ({cid: [[cid, 'u', '', 'root', [], []],
                           [cid, 'u', cid + 'a', 'u', 500, 'post', [], []],
@@ -239,14 +239,14 @@ class OfflineCenterModelTests(unittest.TestCase):
             followers = prepare_followers(raw, 3600, user_schema='weibo')
             followers['source'] = source
             dump(follower_path, followers)
-            dump(target_path, prepare_records(raw[0], source, 3600, 259200, 7))
+            dump(target_path, prepare_records(raw[0], source, 3600, 259200, 8))
             dump(global_path, ([], {}, {cid: [int(cid), 1, split] for split in SPLITS for cid in ids[split]}, 1))
             for split, stem in SPLIT_FILES.items():
                 reverse = list(reversed(ids[split]))
                 dump(data / f'{stem}_3600.pkl',
                      [{'cascade_id': cid, 'events': raw[0][cid][:2], 'label': 1} for cid in reverse])
-                vectors = np.array([[float(cid)] * 7 for cid in reverse], dtype=np.float64)
-                dump(data / f'{stem}_t3600_center7_top30_maxseq100.pkl', vectors)
+                vectors = np.array([[float(cid)] * 8 for cid in reverse], dtype=np.float64)
+                dump(data / f'{stem}_t3600_center8_top30_maxseq100.pkl', vectors)
                 parts = [[] for _ in range(9)] + [1, 1, []]
                 for cid in ids[split]:
                     offsets = [[0.] * 40, [float(cid) / 100.] * 40]
@@ -288,14 +288,14 @@ class OfflineCenterModelTests(unittest.TestCase):
                                       for cid in ids['valid']])
             del cache
 
-            args = SimpleNamespace(graph_data=data.name, follower_cache=follower_path, global_cache=global_path,
+            args = SimpleNamespace(graph_data=str(data), follower_cache=follower_path, global_cache=global_path,
                                    target_cache=target_path, max_seq=100)
             ds = dataset(args, task, 'valid', retrieval_centers=payload['splits'])
-            self.assertEqual(ds[0][3], [5.] * 7)  # Model cache order is reversed relative to the imported files.
-            self.assertEqual(ds[1][3], [6.] * 7)
+            self.assertEqual(ds[0][3], [5.] * 8)  # Model cache order is reversed relative to the imported files.
+            self.assertEqual(ds[1][3], [6.] * 8)
 
-            base = ['--graph-data', data.name, '--follower-cache', follower_path, '--global-cache', global_path,
-                    '--target-cache', target_path, '--future-bins', 7, '--batch-size', 2, '--device', 'cpu',
+            base = ['--graph-data', data, '--follower-cache', follower_path, '--global-cache', global_path,
+                    '--target-cache', target_path, '--future-bins', 8, '--batch-size', 2, '--device', 'cpu',
                     '--log-every', 0]
             without_joint = [*base, '--retrieval-center-cache', center_path]
             with self.assertRaises(SystemExit) as missing_joint:

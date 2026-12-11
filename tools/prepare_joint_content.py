@@ -98,6 +98,8 @@ class FrozenQwenEncoder:
             from huggingface_hub import snapshot_download
 
             model_path = Path(snapshot_download(MODEL_ID, revision=revision, local_files_only=True))
+        if model_path.name != revision:
+            raise ValueError('Use the local snapshot directory named by the exact Hugging Face commit')
         path = model_path.resolve(strict=True)
         paths = sorted(file for file in path.rglob('*') if file.is_file() and
                        file.suffix in {'.json', '.jinja', '.safetensors', '.model', '.txt'})

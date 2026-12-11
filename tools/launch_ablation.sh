@@ -44,6 +44,7 @@ printf 'mode=%s variant=%s branch=%s base=%s commit=%s python=%s gpu=%s\n' \
 
 run_window() {
     local window=$1 resolved graph target follower global center cached joint dataset
+    local graph_input future_bins
     local -a fields common train evaluate
     resolved=$("$TRAIN_PY" -B "$INPUTS" fields --projects "$PROJECTS" --window "$window" --variant "$VARIANT") || return
     mapfile -t fields <<< "$resolved"
@@ -54,6 +55,12 @@ run_window() {
     global=${fields[3]}
     center=${fields[4]}
     cached="$PROJECTS/Three_trend_cache/data/$graph"
+    graph_input=$graph
+    future_bins=7
+    if [[ "$VARIANT" == 09 ]]; then
+        graph_input=$cached
+        future_bins=8
+    fi
     "$TRAIN_PY" -B "$INPUTS" preflight --projects "$PROJECTS" --window "$window" --variant "$VARIANT" || return
 
     if [[ "$VARIANT" == 09 ]]; then
@@ -75,8 +82,8 @@ run_window() {
         fi
     fi
 
-    common=(--graph-data "$graph" --global-cache "$global" --follower-cache "$follower"
-            --target-cache "$target" --future-bins 7 --fusion observed-follower --seed 7
+    common=(--graph-data "$graph_input" --global-cache "$global" --follower-cache "$follower"
+            --target-cache "$target" --future-bins "$future_bins" --fusion observed-follower --seed 7
             --batch-size 64 --device cuda:0 --log-every 25 --max-seq 100 --patience 10
             --lr 0.001 --weight-decay 0.000001 --clip-norm 5
             --attribute-graph-direction bidirectional)
@@ -98,8 +105,8 @@ run_window() {
             evaluate=(tools/compare_prior_inference.py --strategy fixed_single --retrieval-center-cache "$center")
             if [[ "$VARIANT" == 09 ]]; then evaluate+=(--joint-content-cache "$joint"); fi
         fi
-        "$TRAIN_PY" -B -u "${evaluate[@]}" --graph-data "$graph" --global-cache "$global" \
-            --follower-cache "$follower" --target-cache "$target" --future-bins 7 --device cuda:0 \
+        "$TRAIN_PY" -B -u "${evaluate[@]}" --graph-data "$graph_input" --global-cache "$global" \
+            --follower-cache "$follower" --target-cache "$target" --future-bins "$future_bins" --device cuda:0 \
             --checkpoint "$RUN/best.pth" --split valid --output "${RUN}_valid_recheck" || return
         [[ -s "${RUN}_valid_recheck/report.json" ]]
         return
@@ -110,7 +117,12 @@ run_window() {
 
 for window in "$@"; do
     [[ "$window" =~ ^(twitter-(1h|3h)|weibo-(30m|1h)|hashtag-(1d|3d))$ ]]
-    RUN="$QUEUE_DIR/${window}_k7_${SUFFIX}_seed7"
+    output_bins=7
+    if [[ "$VARIANT" == 09 ]]; then
+        [[ "$window" =~ ^(twitter-3h|weibo-30m|hashtag-1d)$ ]]
+        output_bins=8
+    fi
+    RUN="$QUEUE_DIR/${window}_k${output_bins}_${SUFFIX}_seed7"
     LOG="$RUN.log"
     printf 'START window=%s path=%s log=%s\n' "$window" "$RUN" "$LOG"
     if ! run_window "$window" > "$LOG" 2>&1; then

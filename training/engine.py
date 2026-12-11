@@ -221,7 +221,8 @@ def checkpoint_payload(model, optimizer, route, task, source, weights, generator
 
 
 def load_training_checkpoint(path, device):
-    saved = torch.load(path, map_location=device, weights_only=True)
+    # AdamW step counters remain on CPU. The model and optimizer place their other tensors.
+    saved = torch.load(path, map_location='cpu', weights_only=True)
     if saved.get('checkpoint_schema') != CHECKPOINT_SCHEMA:
         raise ValueError('Incompatible checkpoint schema: require scalar-popularity training v2')
     return saved
