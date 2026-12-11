@@ -25,9 +25,9 @@ def normalize_model_config(config):
         raise ValueError('Retrieval center requires the observed-follower fusion')
     if 'encoder_group' in result:
         group = result['encoder_group']
-        if (group not in COMBINATIONS or not enabled or result['future_bins'] != 7
+        if (group not in COMBINATIONS or not enabled or result['future_bins'] not in (7, 8)
                 or result.get('image_feature_dim') != image_feature_dim(group)):
-            raise ValueError('Encoder comparison requires its fixed image width, K=7 and offline retrieval')
+            raise ValueError('Encoder comparison requires its fixed image width, K=7 or K=8, and offline retrieval')
     direction = result.setdefault('attribute_graph_direction', 'outward')
     if direction not in ('outward', 'bidirectional'):
         raise ValueError('Attribute graph direction must be outward or bidirectional')

@@ -78,8 +78,8 @@ run_window() {
             --revision "$QWEN_REVISION" --verify-cache "$text" || return
         cache_args+=(--text-feature-cache "$text")
     fi
-    common=(--graph-data "$graph" --target-cache "$target" --global-cache "$global" --follower-cache "$follower"
-            --retrieval-center-cache "$center" --future-bins 7 --device cuda:0 "${cache_args[@]}")
+    common=(--graph-data "$cached" --target-cache "$target" --global-cache "$global" --follower-cache "$follower"
+            --retrieval-center-cache "$center" --future-bins 8 --device cuda:0 "${cache_args[@]}")
     train=(--route variational --fusion observed-follower --seed 7 --tpp-beta .13 --mse-beta .5 --kl-beta .4
            --batch-size 64 --max-seq 100 --patience 10 --lr .001 --weight-decay .000001 --clip-norm 5
            --attribute-graph-direction bidirectional --observed-otreg-strength .1
@@ -97,8 +97,8 @@ run_window() {
 }
 
 for window in "$@"; do
-    [[ "$window" =~ ^(twitter-1h|hashtag-1d|weibo-30m)$ ]]
-    RUN="$QUEUE/${window}_${GROUP}_${NAME}_${MODE}_k7_top30_tpp0p13_seed7"
+    [[ "$window" =~ ^(twitter-3h|hashtag-1d|weibo-30m)$ ]]
+    RUN="$QUEUE/${window}_${GROUP}_${NAME}_${MODE}_k8_top30_tpp0p13_seed7"
     LOG="$RUN.log"
     printf 'START window=%s output=%s log=%s\n' "$window" "$RUN" "$LOG"
     if ! run_window "$window" > "$LOG" 2>&1; then

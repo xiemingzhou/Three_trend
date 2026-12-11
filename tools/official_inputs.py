@@ -1,4 +1,4 @@
-"""Resolve audited K=7/Top-30 runs and check experiment inputs before training."""
+"""Resolve frozen experiment inputs and verify their baseline reports."""
 
 import argparse
 from dataclasses import dataclass
@@ -49,7 +49,12 @@ SPLITS = ('train', 'valid', 'test')
 FULL = 'Three_trend_two_way_tpp_offline_center'
 NO_RETRIEVAL = 'Three_trend_full_no_graph_gate_tpp_151'
 FOLLOWER_ABLATION = 'Three_trend_no_follower_trend'
-ENCODER_WINDOWS = ('twitter-1h', 'weibo-30m', 'hashtag-1d')
+ENCODER_BASELINE = 'k8_Qwen3_top30_tpp0p13_seed7_158_20261207_122211_KY4wLG'
+ENCODER_BASELINE_COMMIT = 'fb2166d84ff9b661b4273250e4b5ec7fa58b81a8'
+ENCODER_GPUS = {'twitter-3h': 1, 'hashtag-1d': 2, 'weibo-30m': 5}
+ENCODER_WINDOWS = tuple(ENCODER_GPUS)
+ENCODER_GROUPS = ('06', '07', '08', '09')
+ENCODER_BINS = 8
 RECIPE = {'batch_size': 64, 'lr': .001, 'weight_decay': 1e-6, 'clip_norm': 5.,
           'patience': 10, 'seed': 7, 'max_seq': 100}
 WEIGHTS = {'kl_beta': .4, 'mse_beta': .5, 'tpp_beta': .13}
@@ -78,6 +83,25 @@ def paths(projects, window):
     }
 
 
+def encoder_paths(projects, key):
+    window = WINDOWS[key]
+    graph = projects / 'Three_trend_cache' / 'data' / window.graph
+    run = projects / FULL / 'outputs' / ENCODER_BASELINE / f'gpu{ENCODER_GPUS[key]}' / window.graph
+    return {
+        'graph': graph,
+        'target': run / f'future_to{window.observation}_tp{window.prediction}_k{ENCODER_BINS}_v1.pkl',
+        'follower': graph / f'follower_to{window.observation}_l6_v1.pkl',
+        'global': graph / f'global_{window.observation}.pkl',
+        'retrieval_center': run / 'Qwen3_top30_k8.json',
+        'full': run / 'run',
+    }
+
+
+def check_encoder_baseline(report, window):
+    check_reference(report, window, True, future_bins=ENCODER_BINS)
+    require(report['commit'] == ENCODER_BASELINE_COMMIT, 'Unexpected complete-model baseline commit')
+
+
 def check_reports(run, window):
     report = read_json(run / 'report.json')
     predictions = read_json(run / 'test_predictions.json')
@@ -98,10 +122,10 @@ def check_reports(run, window):
                              'test_log_mape': log_mape, 'test_cascades': test_count}
 
 
-def check_reference(report, window, retrieval):
+def check_reference(report, window, retrieval, *, future_bins=7):
     task = report['task_config']
     require((task['observation_seconds'], task['prediction_seconds'], task['future_bins'])
-            == (window.observation, window.prediction, 7), 'Baseline uses a different task')
+            == (window.observation, window.prediction, future_bins), 'Baseline uses a different task')
     require(report['training_config'] == RECIPE and report['objective_weights'] == WEIGHTS,
             'Baseline training recipe differs')
     model = report['model_config']
@@ -152,7 +176,7 @@ def audit_results(projects):
         yield entry
 
 
-def preflight(projects, window, variant):
+def preflight(projects, key, variant):
     # This file travels beside the deployment bundle. The current directory is the experiment checkout.
     sys.path.insert(0, str(Path.cwd()))
     from data_processing.follower_bins import precise_id
@@ -160,14 +184,24 @@ def preflight(projects, window, variant):
     from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
     from data_processing.retrieval_center import load_retrieval_centers
 
-    current = paths(projects, window)
+    window = WINDOWS[key]
+    is_encoder = variant in ENCODER_GROUPS
+    current = encoder_paths(projects, key) if is_encoder else paths(projects, window)
     graph = current['graph']
-    require(graph.is_symlink() and graph.samefile(projects / 'Three_trend_cache' / graph),
-            f'{graph} must resolve to the shared cache')
+    if is_encoder:
+        require(graph.is_dir(), f'Shared graph cache is missing: {graph}')
+    else:
+        require(graph.is_symlink() and graph.samefile(projects / 'Three_trend_cache' / graph),
+                f'{graph} must resolve to the shared cache')
     retrieval = variant != '04'
     baseline = current['full'] if retrieval else current['no_retrieval']
     reference, test_labels, metrics = check_reports(baseline, window)
-    check_reference(reference, window, retrieval)
+    if is_encoder:
+        check_encoder_baseline(reference, window)
+        expected_mode = 'disabled' if key == 'weibo-30m' else 'enabled'
+        require(reference['image_mode'] == expected_mode, 'Encoder baseline image protocol differs')
+    else:
+        check_reference(reference, window, retrieval)
     with current['target'].open('rb') as handle:
         index = FutureLabelIndex(pickle.load(handle), expected_config=reference['task_config'])
     identity = {'raw_sha256': index.source['sha256'], 'raw_bytes': index.source['bytes'],
@@ -214,15 +248,16 @@ def main():
         return
     if args.window is None or args.variant is None:
         parser.error('fields and preflight need --window and --variant')
-    if args.variant in ('06', '07', '08', '09') and args.window not in ENCODER_WINDOWS:
-        parser.error('Encoder comparisons use Twitter 1h, Weibo 30m and Hashtag 1d only')
+    if args.variant in ENCODER_GROUPS and args.window not in ENCODER_WINDOWS:
+        parser.error('Encoder comparisons use Twitter 3h, Hashtag 1d and Weibo 30m only')
     if args.variant in ('06', '08') and args.window == 'weibo-30m':
         parser.error('The formal no-image Weibo case reuses 05 or 07')
     window = WINDOWS[args.window]
     if args.action == 'preflight':
-        preflight(args.projects, window, args.variant)
+        preflight(args.projects, args.window, args.variant)
         return
-    current = paths(args.projects, window)
+    current = (encoder_paths(args.projects, args.window) if args.variant in ENCODER_GROUPS
+               else paths(args.projects, window))
     center = current['retrieval_center'] if args.variant != '04' else '-'
     for value in (window.graph, current['target'], current['follower'], current['global'], center):
         print(value)
