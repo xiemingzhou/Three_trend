@@ -1,4 +1,5 @@
 # Copyright (c) Facebook, Inc. and its affiliates.
+from pathlib import Path
 import pickle
 import re
 import numpy as np
@@ -12,11 +13,8 @@ class CascadeData(torch.utils.data.Dataset):
     def __init__(self, args, split="train", observation_time="1800", seq_len=100, x_dim=40):
         assert split in ["train", "valid", "test"]
         self.split = split
-        data = args.data
-
-
-
-        with open(f'data/{data}/{split}_t{observation_time}_s{seq_len}.pkl', 'rb') as ftrain:
+        data = Path('data') / args.data
+        with (data / f'{split}_t{observation_time}_s{seq_len}.pkl').open('rb') as ftrain:
             cascade_global_data, cascade_local_data, cascade_pyG_data, cascade_time_data, cascade_user_data, \
             cascade_text_data, cascade_image_data, cascade_id_data, cascade_label_data, \
             max_photos, user_num, mask_image_data = pickle.load(ftrain)

@@ -252,7 +252,7 @@ class OfflineCenterModelTests(unittest.TestCase):
             raw_path = data / 'datasets.pkl'
             global_path = data / 'global_3600.pkl'
             follower_path = data / 'follower_to3600_l6_v1.pkl'
-            target_path = data / 'future_to3600_tp259200_k7_v1.pkl'
+            target_path = data / 'future_to3600_tp259200_k8_v1.pkl'
             ids = {'train': ['1', '2', '3', '4'], 'valid': ['5', '6'], 'test': ['7', '8']}
             all_ids = [cid for split in SPLITS for cid in ids[split]]
             raw_cascades = {}
@@ -276,15 +276,15 @@ class OfflineCenterModelTests(unittest.TestCase):
             followers = prepare_followers(raw, 3600, user_schema='weibo')
             followers['source'] = source
             dump(follower_path, followers)
-            dump(target_path, prepare_records(raw_cascades, source, 3600, 259200, 7))
+            dump(target_path, prepare_records(raw_cascades, source, 3600, 259200, 8))
             dump(global_path, ([], {}, {cid: [int(cid), 1, split] for split in SPLITS for cid in ids[split]}, 1))
             capacity = 3 if image_enabled else 1
             for split, stem in SPLIT_FILES.items():
                 reverse = list(reversed(ids[split]))
                 dump(data / f'{stem}_3600.pkl',
                      [{'cascade_id': cid, 'events': raw_cascades[cid][:-1], 'label': 1} for cid in reverse])
-                dump(data / f'{stem}_t3600_center7_top30_maxseq100.pkl',
-                     np.array([[float(cid)] * 7 for cid in reverse], dtype=np.float64))
+                dump(data / f'{stem}_t3600_center8_top30_maxseq100.pkl',
+                     np.array([[float(cid)] * 8 for cid in reverse], dtype=np.float64))
                 parts = [[] for _ in range(9)] + [capacity, 1, []]
                 for cid in ids[split]:
                     odd = int(cid) % 2
@@ -342,10 +342,10 @@ class OfflineCenterModelTests(unittest.TestCase):
                 caches[kind] = ContentFeatures(path, kind, task, image_mode, 100, baseline[3])
                 asset_args.extend([f'--{kind}-feature-cache', path])
 
-            args = SimpleNamespace(graph_data=data.name, follower_cache=follower_path, global_cache=global_path,
+            args = SimpleNamespace(graph_data=str(data), follower_cache=follower_path, global_cache=global_path,
                                    target_cache=target_path, max_seq=100, image_mode=image_mode, feature_caches=caches)
             ds = dataset(args, task, 'valid', retrieval_centers=payload['splits'])
-            self.assertEqual(ds[0][3], [5.] * 7)
+            self.assertEqual(ds[0][3], [5.] * 8)
             batch = next(iter(loader(ds, 2)))['model_inputs']
             mask = batch['mask_image_data']
             self.assertEqual(mask[0].tolist(), [[1, 0, 1], [0, 0, 0], [0, 0, 0]] if image_enabled else [[0], [0], [0]])
@@ -374,8 +374,8 @@ class OfflineCenterModelTests(unittest.TestCase):
                     continue
                 torch.testing.assert_close(param, dict(group_model.named_parameters())[name], rtol=0, atol=0)
 
-            live = ['--graph-data', data.name, '--follower-cache', follower_path, '--global-cache', global_path,
-                    '--target-cache', target_path, '--future-bins', 7, '--batch-size', 2, '--device', 'cpu',
+            live = ['--graph-data', data, '--follower-cache', follower_path, '--global-cache', global_path,
+                    '--target-cache', target_path, '--future-bins', 8, '--batch-size', 2, '--device', 'cpu',
                     '--log-every', 0, '--retrieval-center-cache', center_path, *asset_args]
             flags = ['--fusion', 'observed-follower', '--tpp-beta', '.13']
             active = data / 'run'
