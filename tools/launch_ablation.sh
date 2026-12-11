@@ -17,30 +17,55 @@ BASE=08bf7ca8c41d14bf20b05300bb4976f4da08894d
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 INPUTS="$SCRIPT_DIR/official_inputs.py"
 
+fail() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 2
+}
+
 case "$VARIANT" in
     02) BRANCH=ablation/offline-center-gru-observation; SUFFIX=gru_observation_tpp0_top30 ;;
     04) BRANCH=ablation/no-retrieval-no-future; SUFFIX=no_retrieval_no_future_tpp0p13 ;;
     09) BRANCH=ablation/offline-center-qwen3-vl-2b; SUFFIX=qwen3_vl_2b_tpp0p13_top30 ;;
-    *) printf 'Unknown variant: %s\n' "$VARIANT" >&2; exit 2 ;;
+    *) fail "Unknown variant: $VARIANT" ;;
 esac
-[[ "$MODE" == train || "$MODE" == cuda-smoke || ( "$MODE" == extract && "$VARIANT" == 09 ) ]]
-[[ "$EXPECTED" =~ ^[0-9a-f]{40}$ && $(git rev-parse HEAD) == "$EXPECTED" ]]
-[[ $(git branch --show-current) == "$BRANCH" && -z $(git --no-optional-locks status --porcelain) ]]
-git merge-base --is-ancestor "$BASE" HEAD
-[[ -x "$TRAIN_PY" && -r "$INPUTS" && -d "$QUEUE_DIR" && ${CUDA_VISIBLE_DEVICES:-} =~ ^[0-9]+$ ]]
+[[ "$MODE" == train || "$MODE" == cuda-smoke || ( "$MODE" == extract && "$VARIANT" == 09 ) ]] ||
+    fail "Invalid mode '$MODE' for variant $VARIANT"
+ACTUAL_BRANCH=$(git branch --show-current) || fail 'Cannot read the current Git branch'
+ACTUAL_COMMIT=$(git rev-parse HEAD) || fail 'Cannot read the current Git commit'
+[[ "$ACTUAL_BRANCH" == "$BRANCH" ]] || fail "Expected branch $BRANCH, got $ACTUAL_BRANCH"
+[[ "$EXPECTED" == "$ACTUAL_COMMIT" ]] || fail "Expected commit $EXPECTED, got $ACTUAL_COMMIT"
+GIT_STATUS=$(git --no-optional-locks status --porcelain) || fail 'Cannot check the Git working tree'
+[[ -z "$GIT_STATUS" ]] || fail "Git working tree has local changes: $GIT_STATUS"
+git merge-base --is-ancestor "$BASE" HEAD || fail "Missing base commit $BASE"
+[[ -x "$TRAIN_PY" ]] || fail "Training Python is not executable: $TRAIN_PY"
+[[ -r "$INPUTS" ]] || fail "Input preflight script is unreadable: $INPUTS"
+[[ -d "$QUEUE_DIR" ]] || fail "Queue directory is missing: $QUEUE_DIR"
+[[ ${CUDA_VISIBLE_DEVICES:-} =~ ^[0-9]+$ ]] || fail 'Set CUDA_VISIBLE_DEVICES to a single physical GPU index'
 
+for window in "$@"; do
+    [[ "$window" =~ ^(twitter-(1h|3h)|weibo-(30m|1h)|hashtag-(1d|3d))$ ]] ||
+        fail "Unknown window '$window'"
+    if [[ "$VARIANT" == 09 && ! "$window" =~ ^(twitter-3h|weibo-30m|hashtag-1d)$ ]]; then
+        fail "Unsupported window '$window' for group 09. Use twitter-3h, hashtag-1d or weibo-30m."
+    fi
+done
+
+OUTPUT_BINS=7
 if [[ "$VARIANT" == 09 ]]; then
-    [[ ${QWEN_REVISION:-} =~ ^[0-9a-f]{40}$ ]]
+    OUTPUT_BINS=8
+    [[ ${QWEN_REVISION:-} =~ ^[0-9a-f]{40}$ ]] || fail 'Set QWEN_REVISION to the full encoder commit SHA'
     QWEN_CACHE_SET=${QWEN_CACHE_SET:-default}
-    [[ "$QWEN_CACHE_SET" =~ ^[[:alnum:]][[:alnum:]_-]*$ ]]
+    [[ "$QWEN_CACHE_SET" =~ ^[[:alnum:]][[:alnum:]_-]*$ ]] || fail "Invalid QWEN_CACHE_SET: $QWEN_CACHE_SET"
     if [[ "$MODE" == extract ]]; then
-        [[ -x "${QWEN_PY:-}" && -d "${QWEN_SNAPSHOT:-}" ]]
+        [[ -x "${QWEN_PY:-}" ]] || fail 'Set QWEN_PY to an executable extraction Python'
+        [[ -d "${QWEN_SNAPSHOT:-}" && ${QWEN_SNAPSHOT##*/} == "$QWEN_REVISION" ]] ||
+            fail "QWEN_SNAPSHOT must name the local encoder revision $QWEN_REVISION"
         QWEN_BATCH_SIZE=${QWEN_BATCH_SIZE:-4}
-        [[ "$QWEN_BATCH_SIZE" =~ ^[1-9][0-9]*$ ]]
+        [[ "$QWEN_BATCH_SIZE" =~ ^[1-9][0-9]*$ ]] || fail "Invalid QWEN_BATCH_SIZE: $QWEN_BATCH_SIZE"
     fi
 fi
-printf 'mode=%s variant=%s branch=%s base=%s commit=%s python=%s gpu=%s\n' \
-    "$MODE" "$VARIANT" "$BRANCH" "$BASE" "$EXPECTED" "$TRAIN_PY" "$CUDA_VISIBLE_DEVICES"
+printf 'mode=%s variant=%s branch=%s base=%s commit=%s python=%s gpu=%s windows=%s\n' \
+    "$MODE" "$VARIANT" "$BRANCH" "$BASE" "$ACTUAL_COMMIT" "$TRAIN_PY" "$CUDA_VISIBLE_DEVICES" "$*"
 
 run_window() {
     local window=$1 resolved graph target follower global center cached joint dataset
@@ -48,7 +73,10 @@ run_window() {
     local -a fields common train evaluate
     resolved=$("$TRAIN_PY" -B "$INPUTS" fields --projects "$PROJECTS" --window "$window" --variant "$VARIANT") || return
     mapfile -t fields <<< "$resolved"
-    [[ ${#fields[@]} == 5 ]] || return 2
+    if [[ ${#fields[@]} != 5 ]]; then
+        printf 'ERROR: expected five input paths for %s, got %s\n' "$window" "${#fields[@]}" >&2
+        return 2
+    fi
     graph=${fields[0]}
     target=${fields[1]}
     follower=${fields[2]}
@@ -116,13 +144,7 @@ run_window() {
 }
 
 for window in "$@"; do
-    [[ "$window" =~ ^(twitter-(1h|3h)|weibo-(30m|1h)|hashtag-(1d|3d))$ ]]
-    output_bins=7
-    if [[ "$VARIANT" == 09 ]]; then
-        [[ "$window" =~ ^(twitter-3h|weibo-30m|hashtag-1d)$ ]]
-        output_bins=8
-    fi
-    RUN="$QUEUE_DIR/${window}_k${output_bins}_${SUFFIX}_seed7"
+    RUN="$QUEUE_DIR/${window}_k${OUTPUT_BINS}_${SUFFIX}_seed7"
     LOG="$RUN.log"
     printf 'START window=%s path=%s log=%s\n' "$window" "$RUN" "$LOG"
     if ! run_window "$window" > "$LOG" 2>&1; then
