@@ -18,30 +18,58 @@ HELPER=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/official_inputs.py
 VIT_REVISION=b4569560a39a0f1af58e3ddaf17facf20ab919b0
 QWEN_REVISION=5cf2132abc99cad020ac570b19d031efec650f2b
 
+fail() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 2
+}
+
 case "$GROUP" in
   06) BRANCH=ablation/offline-center-bert-vit; NAME=bert_vit; KIND=image; REVISION=$VIT_REVISION ;;
   07) BRANCH=ablation/offline-center-qwen-clip; NAME=qwen_clip; KIND=text; REVISION=$QWEN_REVISION ;;
   08) BRANCH=ablation/offline-center-qwen-vit; NAME=qwen_vit ;;
-  *) printf 'Invalid group: %s\n' "$GROUP" >&2; exit 2 ;;
+  *) fail "Invalid group: $GROUP" ;;
 esac
-[[ "$MODE" == train || "$MODE" == cuda-smoke || ( "$MODE" == extract && "$GROUP" != 08 ) ]]
-[[ "$COMMIT" =~ ^[a-f0-9]{40}$ && $(git rev-parse HEAD) == "$COMMIT" ]]
-[[ $(git branch --show-current) == "$BRANCH" && -z $(git --no-optional-locks status --porcelain) ]]
-git merge-base --is-ancestor "$BASE" HEAD
-[[ -r "$HELPER" && -x "$TRAIN_PY" && -d "$QUEUE" && ${CUDA_VISIBLE_DEVICES:-} =~ ^[0-9]+$ ]]
+[[ "$MODE" == train || "$MODE" == cuda-smoke || ( "$MODE" == extract && "$GROUP" != 08 ) ]] ||
+    fail "Invalid mode '$MODE' for group $GROUP"
+ACTUAL_BRANCH=$(git branch --show-current) || fail 'Cannot read the current Git branch'
+ACTUAL_COMMIT=$(git rev-parse HEAD) || fail 'Cannot read the current Git commit'
+[[ "$ACTUAL_BRANCH" == "$BRANCH" ]] || fail "Expected branch $BRANCH, got $ACTUAL_BRANCH"
+[[ "$COMMIT" == "$ACTUAL_COMMIT" ]] || fail "Expected commit $COMMIT, got $ACTUAL_COMMIT"
+GIT_STATUS=$(git --no-optional-locks status --porcelain) || fail 'Cannot check the Git working tree'
+[[ -z "$GIT_STATUS" ]] || fail "Git working tree has local changes: $GIT_STATUS"
+git merge-base --is-ancestor "$BASE" HEAD || fail "Missing base commit $BASE"
+[[ -r "$HELPER" ]] || fail "Input preflight script is unreadable: $HELPER"
+[[ -x "$TRAIN_PY" ]] || fail "Training Python is not executable: $TRAIN_PY"
+[[ -d "$QUEUE" ]] || fail "Queue directory is missing: $QUEUE"
+[[ ${CUDA_VISIBLE_DEVICES:-} =~ ^[0-9]+$ ]] || fail 'Set CUDA_VISIBLE_DEVICES to a single physical GPU index'
+
+for window in "$@"; do
+    [[ "$window" =~ ^(twitter-3h|hashtag-1d|weibo-30m)$ ]] ||
+        fail "Unsupported window '$window' for group $GROUP. Use twitter-3h, hashtag-1d or weibo-30m."
+    if [[ "$window" == weibo-30m && "$GROUP" != 07 ]]; then
+        fail "Group $GROUP reuses the corresponding text-only result for weibo-30m"
+    fi
+done
+
 if [[ "$MODE" == extract ]]; then
     EXTRACTION_BATCH=${EXTRACTION_BATCH:-8}
-    [[ -x "${ENCODER_PY:-}" && -d "${SNAPSHOT:-}" && ${SNAPSHOT##*/} == "$REVISION"
-       && "$EXTRACTION_BATCH" =~ ^[1-9][0-9]*$ ]]
+    [[ -x "${ENCODER_PY:-}" ]] || fail 'Set ENCODER_PY to an executable extraction Python'
+    [[ -d "${SNAPSHOT:-}" && ${SNAPSHOT##*/} == "$REVISION" ]] ||
+        fail "SNAPSHOT must name the local encoder revision $REVISION"
+    [[ "$EXTRACTION_BATCH" =~ ^[1-9][0-9]*$ ]] || fail "Invalid EXTRACTION_BATCH: $EXTRACTION_BATCH"
 fi
-printf 'group=%s mode=%s branch=%s commit=%s gpu=%s\n' "$GROUP" "$MODE" "$BRANCH" "$COMMIT" "$CUDA_VISIBLE_DEVICES"
+printf 'group=%s mode=%s branch=%s commit=%s gpu=%s windows=%s\n' \
+    "$GROUP" "$MODE" "$BRANCH" "$ACTUAL_COMMIT" "$CUDA_VISIBLE_DEVICES" "$*"
 
 run_window() {
     local window=$1 base graph target follower global center dataset cached image text
     local -a fields cache_args common train verify
     base=$("$TRAIN_PY" -B "$HELPER" fields --projects "$PROJECTS" --variant "$GROUP" --window "$window") || return
     mapfile -t fields <<< "$base"
-    [[ ${#fields[@]} == 5 ]] || return 2
+    if [[ ${#fields[@]} != 5 ]]; then
+        printf 'ERROR: expected five input paths for %s, got %s\n' "$window" "${#fields[@]}" >&2
+        return 2
+    fi
     graph=${fields[0]}
     target=${fields[1]}
     follower=${fields[2]}
@@ -97,7 +125,6 @@ run_window() {
 }
 
 for window in "$@"; do
-    [[ "$window" =~ ^(twitter-3h|hashtag-1d|weibo-30m)$ ]]
     RUN="$QUEUE/${window}_${GROUP}_${NAME}_${MODE}_k8_top30_tpp0p13_seed7"
     LOG="$RUN.log"
     printf 'START window=%s output=%s log=%s\n' "$window" "$RUN" "$LOG"
