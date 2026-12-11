@@ -130,21 +130,18 @@ class FrozenQwenEncoder:
     def __call__(self, events):
         from PIL import Image
 
-        # A single multimodal dict, with the original positions retained in the
-        # image list, produces one embedding even when an event has several photos.
+        # Each image needs its own content item in the same event message.
         payload = []
         with ExitStack() as stack:
             for text, paths in events:
-                item = {}
+                content = []
                 if text is not None:
-                    item['text'] = text
-                if paths:
-                    images = []
-                    for path in paths:
-                        with Image.open(path) as image:
-                            images.append(stack.enter_context(image.convert('RGB')))
-                    item['image'] = images
-                payload.append(item)
+                    content.append({'type': 'text', 'text': text})
+                for path in paths:
+                    with Image.open(path) as image:
+                        rgb = stack.enter_context(image.convert('RGB'))
+                    content.append({'type': 'image', 'image': rgb})
+                payload.append([{'role': 'user', 'content': content}])
             embeddings = self.model.encode(payload, batch_size=len(payload), convert_to_tensor=True,
                                            show_progress_bar=False, prompt=PROMPT)
             return embeddings.detach().float().cpu().numpy()

@@ -68,9 +68,12 @@ class JointContentTest(unittest.TestCase):
 
             def encode(payload, **kwargs):
                 self.assertEqual(len(payload), 3)
-                self.assertEqual([list(item) for item in payload],
-                                 [['text', 'image'], ['text'], ['image']])
-                self.assertEqual([im.getpixel((0, 0)) for im in payload[0]['image']],
+                self.assertEqual([len(messages) for messages in payload], [1, 1, 1])
+                self.assertEqual([messages[0]['role'] for messages in payload], ['user'] * 3)
+                content = [messages[0]['content'] for messages in payload]
+                self.assertEqual([[item['type'] for item in event] for event in content],
+                                 [['text', 'image', 'image'], ['text'], ['image']])
+                self.assertEqual([item['image'].getpixel((0, 0)) for item in content[0][1:]],
                                  [(180, 0, 0), (0, 190, 0)])
                 self.assertTrue(kwargs['convert_to_tensor'])
                 return torch.ones((3, CONTENT_DIM), dtype=torch.bfloat16)
