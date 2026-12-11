@@ -23,6 +23,8 @@ def bind_content_caches(args, task, identity, *, splits=('train', 'valid', 'test
     if args.image_mode == 'disabled' and 'image' in kinds:
         reuse = '05' if GROUP == '06' else '07'
         raise ValueError(f'{GROUP} reuses group {reuse} for the formal no-image window')
+    graph = Path(args.graph_data)
+    cache_window = graph.name if graph.is_absolute() else graph
     args.feature_caches = {}
     record = {}
     for kind in ('image', 'text'):
@@ -36,7 +38,7 @@ def bind_content_caches(args, task, identity, *, splits=('train', 'valid', 'test
             base = Path('..') / owner
         else:
             base = Path('.')
-        directory = override or base / 'outputs' / 'content_features' / kind / args.graph_data
+        directory = override or base / 'outputs' / 'content_features' / kind / cache_window
         cache = ContentFeatures(directory, kind, task, args.image_mode, args.max_seq, identity, splits=splits)
         args.feature_caches[kind] = cache
         identity[f'{kind}_feature_cache'] = cache.identity
