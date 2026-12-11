@@ -134,10 +134,12 @@ def main():
         output = args.queue / f'{window}_{group}_k8_seed7'
         log = output.with_suffix('.log')
         command = [sys.executable, '-B', '-u', 'tools/train_trends.py', '--device', 'cuda:0',
-                   '--future-bins', '8', '--fusion', fusion, '--tpp-beta', str(tpp),
+                   '--future-bins', '8', '--tpp-beta', str(tpp),
                    '--graph-data', str(inputs['graph']), '--global-cache', str(inputs['global']),
                    '--follower-cache', str(inputs['follower']), '--target-cache', str(inputs['target']),
                    '--output', str(output)]
+        if fusion != 'observed-only':
+            command.extend(('--fusion', fusion))
         for key, val in {**TRAIN_OPTIONS, 'observed-otreg-strength': energy}.items():
             command.extend((f'--{key}', str(val)))
         if retrieval:
@@ -152,7 +154,11 @@ def main():
         expected = dict(identity)
         if not retrieval:
             del expected['retrieval_center']
+        model = report['model_config']
         require(report['status'] == 'COMPLETE' and report['data_identity'] == expected
+                and model['fusion'] == fusion and model['include_follower'] == (fusion != 'observed-only')
+                and model['retrieval_center_enabled'] == retrieval
+                and (model.get('observation_encoder') == 'gru') == (group == '02_gru')
                 and report['test']['cascades'] == counts['test'] and (output / 'test_predictions.json').is_file(),
                 f'{window}: missing or inconsistent test output, log={log}')
         print(f'COMPLETE window={window} output={output}', flush=True)
