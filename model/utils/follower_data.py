@@ -10,6 +10,7 @@ class FollowerCascadeData(torch.utils.data.Dataset):
                  observation_time='10800', seq_len=100, x_dim=40):
         self.split = split
         self.feature_caches = getattr(args, 'feature_caches', {})
+        self.no_image_feature_dim = getattr(args, 'no_image_feature_dim', None)
         self.base = CascadeData(args, split, observation_time, seq_len, x_dim)
         with open(follower_cache, 'rb') as handle:
             payload = pickle.load(handle)
@@ -56,8 +57,10 @@ class FollowerCascadeData(torch.utils.data.Dataset):
     def __getitem__(self, index):
         row = self.rows[index]
         item = self.base[index]
-        if self.feature_caches:
+        if self.feature_caches or self.no_image_feature_dim is not None:
             item = list(item)
+            if self.no_image_feature_dim is not None:
+                item[6] = item[6].new_zeros((*item[6].shape[:-1], self.no_image_feature_dim))
             cid = row["raw_cascade_id"]
             for kind, cache in self.feature_caches.items():
                 item[5 if kind == 'text' else 6] = torch.from_numpy(cache.features(self.split, cid, item[9]))

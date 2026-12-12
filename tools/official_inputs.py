@@ -241,6 +241,7 @@ def main():
     parser.add_argument('--projects', type=Path, required=True)
     parser.add_argument('--window', choices=WINDOWS)
     parser.add_argument('--variant', choices=('01', '02', '04', '06', '07', '08', '09'))
+    parser.add_argument('--allow-no-image-rerun', action='store_true')
     args = parser.parse_args()
     if args.action == 'audit':
         for entry in audit_results(args.projects):
@@ -250,7 +251,7 @@ def main():
         parser.error('fields and preflight need --window and --variant')
     if args.variant in ENCODER_GROUPS and args.window not in ENCODER_WINDOWS:
         parser.error('Encoder comparisons use Twitter 3h, Hashtag 1d and Weibo 30m only')
-    if args.variant in ('06', '08') and args.window == 'weibo-30m':
+    if args.variant in ('06', '08') and args.window == 'weibo-30m' and not args.allow_no_image_rerun:
         parser.error('The formal no-image Weibo case reuses 05 or 07')
     window = WINDOWS[args.window]
     if args.action == 'preflight':

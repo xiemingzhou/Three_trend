@@ -17,6 +17,7 @@ BASE=08bf7ca8c41d14bf20b05300bb4976f4da08894d
 HELPER=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/official_inputs.py
 VIT_REVISION=b4569560a39a0f1af58e3ddaf17facf20ab919b0
 QWEN_REVISION=5cf2132abc99cad020ac570b19d031efec650f2b
+NO_IMAGE_RERUN=${ENCODER_NO_IMAGE_RERUN:-0}
 
 fail() {
     printf 'ERROR: %s\n' "$*" >&2
@@ -46,7 +47,7 @@ git merge-base --is-ancestor "$BASE" HEAD || fail "Missing base commit $BASE"
 for window in "$@"; do
     [[ "$window" =~ ^(twitter-3h|hashtag-1d|weibo-30m)$ ]] ||
         fail "Unsupported window '$window' for group $GROUP. Use twitter-3h, hashtag-1d or weibo-30m."
-    if [[ "$window" == weibo-30m && "$GROUP" != 07 ]]; then
+    if [[ "$window" == weibo-30m && "$GROUP" != 07 && ( "$NO_IMAGE_RERUN" != 1 || "$MODE" == extract ) ]]; then
         fail "Group $GROUP reuses the corresponding text-only result for weibo-30m"
     fi
 done
@@ -63,8 +64,11 @@ printf 'group=%s mode=%s branch=%s commit=%s gpu=%s windows=%s\n' \
 
 run_window() {
     local window=$1 base graph target follower global center dataset cached image text
-    local -a fields cache_args common train verify
-    base=$("$TRAIN_PY" -B "$HELPER" fields --projects "$PROJECTS" --variant "$GROUP" --window "$window") || return
+    local -a fields cache_args common train verify rerun_args=()
+    if [[ "$window" == weibo-30m && "$GROUP" != 07 ]]; then
+        rerun_args=(--allow-no-image-rerun)
+    fi
+    base=$("$TRAIN_PY" -B "$HELPER" fields --projects "$PROJECTS" --variant "$GROUP" --window "$window" "${rerun_args[@]}") || return
     mapfile -t fields <<< "$base"
     if [[ ${#fields[@]} != 5 ]]; then
         printf 'ERROR: expected five input paths for %s, got %s\n' "$window" "${#fields[@]}" >&2
@@ -77,7 +81,7 @@ run_window() {
     center=${fields[4]}
     dataset=${graph%%_*}
     cached="$PROJECTS/Three_trend_cache/data/$graph"
-    "$TRAIN_PY" -B "$HELPER" preflight --projects "$PROJECTS" --variant "$GROUP" --window "$window" || return
+    "$TRAIN_PY" -B "$HELPER" preflight --projects "$PROJECTS" --variant "$GROUP" --window "$window" "${rerun_args[@]}" || return
 
     image="$PROJECTS/Three_trend_bert_vit/outputs/content_features/image/$graph"
     text="$PROJECTS/Three_trend_qwen_clip/outputs/content_features/text/$graph"
@@ -95,8 +99,8 @@ run_window() {
         return
     fi
 
-    cache_args=()
-    if [[ "$GROUP" != 07 ]]; then
+    cache_args=("${rerun_args[@]}")
+    if [[ "$GROUP" != 07 && ${#rerun_args[@]} -eq 0 ]]; then
         "$TRAIN_PY" -B -u tools/prepare_content_features.py --kind image "${verify[@]}" \
             --revision "$VIT_REVISION" --verify-cache "$image" || return
         cache_args+=(--image-feature-cache "$image")

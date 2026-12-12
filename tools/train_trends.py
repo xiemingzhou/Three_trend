@@ -162,6 +162,7 @@ def main():
                 'future_ode_monotonicity': {'finite_decrease': 'record', 'nonfinite': 'abort',
                                             'tolerance': MONOTONICITY_TOLERANCE},
                 'image_mode': args.image_mode, 'image_preprocessing': image_record,
+                'no_image_rerun': args.allow_no_image_rerun,
                 'log_every': args.log_every,
                 'popularity_target': 'reposts in (To,Tp]', 'training_prediction_source': 'posterior',
                 'evaluation_prediction_source': 'prior', 'evaluation_samples': 1,
