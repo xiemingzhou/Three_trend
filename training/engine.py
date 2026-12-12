@@ -43,7 +43,9 @@ def build_model(route, task, device, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
 
 
 def dataset(args, task, split, *, retrieval_centers=None):
-    observed = FollowerCascadeData(SimpleNamespace(data=args.graph_data, feature_caches=getattr(args, 'feature_caches', {})),
+    graph_args = SimpleNamespace(data=args.graph_data, feature_caches=getattr(args, 'feature_caches', {}),
+                                 no_image_feature_dim=getattr(args, 'no_image_feature_dim', None))
+    observed = FollowerCascadeData(graph_args,
                                   args.follower_cache,
                                   args.global_cache, split=split,
                                   observation_time=f'{task["observation_seconds"]:g}', seq_len=args.max_seq)
