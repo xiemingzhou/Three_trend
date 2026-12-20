@@ -87,6 +87,39 @@ class EventTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'constant'):
             offline.fit_context(g, tables, dict.fromkeys(labels, 1), FakeRegressor)
 
+    def test_history_cap_after_fold_exclusion_and_before_fitting(self):
+        # 12,501 roots give one fold exactly 10,000 candidates and four with 10,001.
+        def root(cid):
+            return {'raw_cascade_id': cid, 'event_counts': [1, 0, 0, 0, 0, 0],
+                    'observed_positions_seconds': [(0, 0.)]}
+
+        rows = {'train': {str(i): root(str(i)) for i in range(12_501)},
+                'valid': {'v': root('v')}, 'test': {'t': root('t')}}
+        task = future_labels.make_config(60, 120, 8)
+        groups, info = contexts(rows, task, 100, 7)
+        self.assertEqual(info['history_limit'], 10_000)
+        self.assertEqual(len(groups), 7)
+        self.assertEqual(sum(len(g.queries) for g in groups), 12_503)
+        self.assertEqual(len(info['representatives'][0]), 12_501)
+        for group in groups:
+            eligible = sorted((cid, 0) for cid, f in info['folds'].items() if f != group.fold)
+            selected = group.references
+            self.assertEqual(len(selected), 10_000)
+            self.assertEqual(len(set(selected)), 10_000)
+            self.assertTrue(set(selected).issubset(eligible))
+            if len(eligible) == 10_000:
+                self.assertEqual(selected, eligible)
+            self.assertEqual(info['histories'][group.name], {
+                'eligible': len(eligible), 'selected': 10_000,
+                'sha256': future_labels.config_digest(selected)})
+        evaluation = [g.references for g in groups if g.split != 'train']
+        self.assertEqual(evaluation[0], evaluation[1])
+        self.assertNotEqual(evaluation[0], info['representatives'][0][:10_000])
+        rows['train'] = dict(reversed(list(rows['train'].items())))
+        self.assertEqual((groups, info), contexts(rows, future_labels.make_config(60, 120, 7), 100, 7))
+        other, _ = contexts(rows, task, 100, 8)
+        self.assertNotEqual(evaluation[0], next(g.references for g in other if g.split == 'valid'))
+
     def test_image_pca_and_raw_positions(self):
         from data_processing.tabpfn_events import event_table, fit_content
         images = np.zeros((3, 2, 512))

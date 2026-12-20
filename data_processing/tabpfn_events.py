@@ -11,6 +11,7 @@ from .future_labels import config_digest
 
 SPLITS = ('train', 'valid', 'test')
 BINS, FOLDS = 6, 5
+HISTORY_LIMIT = 10_000
 
 
 def retained(row, observation, max_seq):
@@ -36,7 +37,7 @@ def retained(row, observation, max_seq):
 @dataclass
 class Group:
     split: str
-    fold: int  # -1 uses all training cascades
+    fold: int  # -1 makes every training cascade eligible
     stage: int
     queries: list
     references: list
@@ -47,7 +48,7 @@ class Group:
 
 
 def contexts(rows, task, max_seq, seed):
-    """Select once per training cascade and nonempty bin, then exclude whole folds."""
+    """Pick one event per cascade/bin, exclude the query fold, then cap history."""
     if set(rows) != set(SPLITS) or not all(rows.values()) or not 1 <= max_seq <= 100:
         raise ValueError('Expected three nonempty splits and at most 100 events')
     # A hash of the raw file would let edits to future/test events alter folds and sampling.
@@ -76,11 +77,21 @@ def contexts(rows, task, max_seq, seed):
                     rng = random.Random(config_digest([*window, cid, stage]))
                     representatives[stage].append(rng.choice(keys))
         counts[split] = {'full': full, 'retained': kept}
-    groups = []
+    groups, histories = [], {}
     for (split, fold, stage), keys in sorted(queries.items()):
         refs = [k for k in representatives[stage] if folds[k[0]] != fold]
-        groups.append(Group(split, fold, stage, keys, refs))
+        eligible = len(refs)
+        if eligible > HISTORY_LIMIT:
+            # Candidates are in canonical ID order. Keep this order after sampling.
+            # Validation and test share fold -1 and therefore the same history.
+            rng = random.Random(config_digest([*window, 'history', fold, stage]))
+            refs = sorted(rng.sample(refs, HISTORY_LIMIT))
+        group = Group(split, fold, stage, keys, refs)
+        histories[group.name] = {'eligible': eligible, 'selected': len(refs),
+                                 'sha256': config_digest(refs)}
+        groups.append(group)
     return groups, {'folds': folds, 'training_ids_sha256': dataset_id,
+                    'history_limit': HISTORY_LIMIT, 'histories': histories,
                     'representatives': [representatives[i] for i in range(BINS)],
                     'counts': counts, 'seed': seed, 'fold_count': FOLDS, 'bins': BINS}
 

@@ -121,10 +121,13 @@ def main():
     args.image_mode = info['image_mode'] if info else 'unrecorded'
     identity = {key: fingerprint(path) for key, path in input_paths(args, index.config).items()}
     inputs, groups, labels = layout(args, index, args.seed, identity)
-    summary = {g.name: {'history': len(g.references), 'queries': len(g.queries),
+    sampling = inputs['sampling']
+    summary = {g.name: {'eligible_history': sampling['histories'][g.name]['eligible'],
+                        'history': len(g.references), 'queries': len(g.queries),
                         'distinct_targets': len({labels[k[0]] for k in g.references})} for g in groups}
     print(json.dumps({'window': [inputs['observation'], inputs['prediction']],
-                      'counts': inputs['sampling']['counts'], 'groups': summary}), flush=True)
+                      'history_limit': sampling['history_limit'],
+                      'counts': sampling['counts'], 'groups': summary}), flush=True)
     if args.mode == 'stats':
         return
     invalid = [k for k, v in summary.items() if v['distinct_targets'] < 2]
@@ -157,7 +160,8 @@ def main():
             raise RuntimeError(f'{group.name} failed in {args.graph_data}') from exc
 
     biggest = max(groups, key=lambda g: (len(g.references), len(g.queries)))
-    print(f'Probing {biggest.name} with full history', flush=True)
+    print(f'Probing {biggest.name} with {len(biggest.references)} history rows '
+          f'of {summary[biggest.name]["eligible_history"]} eligible', flush=True)
     cuda = args.device.startswith('cuda')
     if cuda:
         torch.cuda.reset_peak_memory_stats(args.device)
