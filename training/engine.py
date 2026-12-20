@@ -30,15 +30,17 @@ def build_model(route, task, device, *, future_ode_rtol=DEFAULT_FUTURE_ODE_RTOL,
                 future_ode_atol=DEFAULT_FUTURE_ODE_ATOL,
                 attribute_graph_direction=DEFAULT_ATTRIBUTE_GRAPH_DIRECTION,
                 observed_otreg_strength=DEFAULT_OBSERVED_OTREG_STRENGTH,
-                fusion=DEFAULT_FUSION, retrieval_center_enabled=False):
+                fusion=DEFAULT_FUSION, retrieval_center_enabled=False,
+                event_encoder='supergat', tabpfn_dim=None):
     return build_variational_popularity_model(**model_config(route, task,
         future_ode_rtol=future_ode_rtol, future_ode_atol=future_ode_atol,
         attribute_graph_direction=attribute_graph_direction,
         observed_otreg_strength=observed_otreg_strength, fusion=fusion,
-        retrieval_center_enabled=retrieval_center_enabled)).to(device)
+        retrieval_center_enabled=retrieval_center_enabled, event_encoder=event_encoder,
+        tabpfn_dim=tabpfn_dim)).to(device)
 
 
-def dataset(args, task, split, *, retrieval_centers=None):
+def dataset(args, task, split, *, retrieval_centers=None, events=None):
     observed = FollowerCascadeData(SimpleNamespace(data=args.graph_data), args.follower_cache,
                                   args.global_cache, split=split,
                                   observation_time=f'{task["observation_seconds"]:g}', seq_len=args.max_seq)
@@ -46,7 +48,9 @@ def dataset(args, task, split, *, retrieval_centers=None):
             and any(mask.any().item() for mask in observed.base.mask_image_data)):
         raise ValueError('Disabled-image run contains active image slots in graph cache')
     centers = None if retrieval_centers is None else retrieval_centers[split]
-    result = FutureTargetData(observed, args.target_cache, expected_config=task, centers=centers)
+    embeddings = None if events is None else events.for_split(split, observed.rows)
+    result = FutureTargetData(observed, args.target_cache, expected_config=task,
+                              centers=centers, event_embeddings=embeddings)
     if not len(result):
         raise ValueError(f'Empty {split} dataset')
     return result
@@ -64,7 +68,8 @@ def prepare_inputs(batch, route, device):
                 'cascade_user_data', 'cascade_text_data', 'cascade_image_data'}
     inputs = {k: v.to(device=device, dtype=torch.float32) if k in features
               else v.to(device) if torch.is_tensor(v) else copy.deepcopy(v)
-              for k, v in batch['model_inputs'].items()}
+              for k, v in batch['model_inputs'].items()
+              if k != 'cascade_pyG_data' or 'event_embeddings' not in batch}
     forbidden = {'cascade_label_data', 'target_bins', 'targets', 'future_bin_counts',
                  'future_increment', 'future_cumulative', 'seq', 'cum_seq', 'label'}
     if forbidden.intersection(inputs):
@@ -73,6 +78,9 @@ def prepare_inputs(batch, route, device):
                   **{k: batch[k].to(device) for k in ('fans_x', 'fans_valid', 'fans_observed')})
     curve, valid = collate_observed_curves(batch['follower_rows'], batch['target_config']['observation_seconds'], device=device)
     inputs.update(observed_curve=curve, observed_valid=valid)
+    if 'event_embeddings' in batch:
+        inputs['event_embeddings'] = batch['event_embeddings'].to(device)
+        inputs['cascade_pyG_data'] = None
     if 'retrieval_center' in batch:
         inputs['retrieval_center'] = batch['retrieval_center'].to(device)
     return inputs
@@ -206,11 +214,14 @@ def checkpoint_payload(model, optimizer, route, task, source, weights, generator
     solver = getattr(temporal, 'ode_solver', None)
     strength = getattr(solver, 'energy_regularization', DEFAULT_OBSERVED_OTREG_STRENGTH)
     fusion = getattr(model.encoder.fusion, 'kind', DEFAULT_FUSION)
+    tabpfn_dim = getattr(backbone, 'tabpfn_dim', None)
     return {'checkpoint_schema': CHECKPOINT_SCHEMA, 'route': route,
             'model_config': model_config(route, task, future_ode_rtol=model.head.rtol,
                                          future_ode_atol=model.head.atol,
                                          attribute_graph_direction=graph_direction,
                                          observed_otreg_strength=strength, fusion=fusion,
+                                         event_encoder='supergat' if tabpfn_dim is None else 'tabpfn',
+                                         tabpfn_dim=tabpfn_dim,
                                          retrieval_center_enabled=model.retrieval_projection is not None),
             'task_config': task, 'source': source,
             'objective_weights': weights.to_dict(), 'state_dict': model.state_dict(),

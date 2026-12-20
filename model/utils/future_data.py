@@ -8,7 +8,7 @@ from .follower_data import follower_collate_fn
 
 class FutureTargetData(torch.utils.data.Dataset):
     """Wrap an already ID-aligned FollowerCascadeData; no new data split."""
-    def __init__(self, observed_dataset, target_cache, expected_config, *, centers=None):
+    def __init__(self, observed_dataset, target_cache, expected_config, *, centers=None, event_embeddings=None):
         self.base = observed_dataset
         with open(target_cache, 'rb') as handle:
             payload = pickle.load(handle)
@@ -18,6 +18,7 @@ class FutureTargetData(torch.utils.data.Dataset):
             raise ValueError('Observed/future sidecar To mismatch')
         self.rows = [self.index.check_observed(row, self.base.base.cascade_label_data[i].item())
                      for i, row in enumerate(self.base.rows)]
+        self.event_embeddings = event_embeddings
         self.centers = None
         if centers is not None:
             raw_ids = [row['raw_cascade_id'] for row in self.rows]
@@ -35,6 +36,9 @@ class FutureTargetData(torch.utils.data.Dataset):
 
     def __getitem__(self, index):
         item = self.base[index], self.rows[index], self.index.config
+        if self.event_embeddings is not None:
+            center = None if self.centers is None else self.centers[index]
+            return (*item, center, {'event_embeddings': self.event_embeddings[index]})
         return item if self.centers is None else (*item, self.centers[index])
 
 
@@ -54,6 +58,16 @@ def future_collate_fn(items):
         key: torch.tensor([row[key] for row in rows], dtype=torch.int64)
         for key in ('future_bin_counts', 'future_increment', 'future_cumulative')}
     widths = {len(item) for item in items}
+    if widths == {5}:
+        events = [torch.as_tensor(item[4]['event_embeddings'], dtype=torch.float32) for item in items]
+        mask = batch['model_inputs']['mask']
+        if any(e.ndim != 2 or len(e) != int(m.sum()) for e, m in zip(events, mask)):
+            raise ValueError('TabPFN event lengths differ from graph mask')
+        batch['event_embeddings'] = torch.nn.utils.rnn.pad_sequence(events, batch_first=True)
+        if all(item[3] is None for item in items):
+            widths = {3}
+        elif all(item[3] is not None for item in items):
+            widths = {4}
     if widths == {4}:
         batch['retrieval_center'] = torch.tensor([item[3] for item in items], dtype=torch.float32)
     elif widths != {3}:

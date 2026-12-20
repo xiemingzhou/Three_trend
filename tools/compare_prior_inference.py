@@ -10,7 +10,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from data_processing.future_labels import FutureLabelIndex, file_source, check_future_bins
-from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
+from data_processing.image_preprocessing import read_image_preprocessing
+from data_processing.tabpfn_cache import add_event_args, input_paths, load_events
 from data_processing.retrieval_center import CACHE_IDENTITY_KEY, check_checkpoint_center, load_retrieval_centers
 from training.config import model_config, normalize_model_config
 
@@ -29,6 +30,7 @@ def main():
     parser.add_argument('--follower-cache', type=Path, required=True)
     parser.add_argument('--target-cache', type=Path, required=True)
     parser.add_argument('--retrieval-center-cache', type=Path)
+    add_event_args(parser)
     parser.add_argument('--future-bins', type=int, help='Check the target cache bin count when supplied')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--batch-size', type=int, help='Defaults to the checkpoint training batch size')
@@ -68,7 +70,8 @@ def main():
     if config != model_config(saved['route'], task, future_ode_rtol=config['rtol'], future_ode_atol=config['atol'],
                               attribute_graph_direction=config['attribute_graph_direction'],
                               observed_otreg_strength=config['observed_otreg_strength'], fusion=config['fusion'],
-                              retrieval_center_enabled=config['retrieval_center_enabled']):
+                              retrieval_center_enabled=config['retrieval_center_enabled'],
+                              event_encoder=config['event_encoder'], tabpfn_dim=config['tabpfn_dim']):
         raise ValueError('Unsupported checkpoint model configuration')
     args.max_seq = saved['training_config']['max_seq']
     args.batch_size = args.batch_size or saved['training_config']['batch_size']
@@ -77,12 +80,9 @@ def main():
     args.image_mode = image_record['image_mode'] if image_record else 'unrecorded'
     actual_identity = {'raw_sha256': index.source['sha256'], 'raw_bytes': index.source['bytes'],
                        'target_config_sha256': index.payload['config_sha256']}
-    paths = {'global': args.global_cache, 'follower': args.follower_cache, 'target': args.target_cache,
-             'graph_' + args.split: Path('data') / args.graph_data /
-                  f'{args.split}_t{task["observation_seconds"]:g}_s{args.max_seq}.pkl'}
-    if image_record is not None:
-        paths['image_preprocessing'] = Path('data') / args.graph_data / IMAGE_METADATA
-    elif 'image_preprocessing' in saved['data_identity']:
+    splits = ('train', 'valid', 'test') if args.event_encoder == 'tabpfn' else (args.split,)
+    paths = {'target': args.target_cache, **input_paths(args, task, splits)}
+    if image_record is None and 'image_preprocessing' in saved['data_identity']:
         raise ValueError('Checkpoint image metadata is missing from the supplied cache')
     for name, path in paths.items():
         fingerprint = file_source(path)
@@ -92,16 +92,18 @@ def main():
         centers, actual_identity[CACHE_IDENTITY_KEY] = load_retrieval_centers(
             args.retrieval_center_cache, task, actual_identity)
     check_checkpoint_center(config, saved['data_identity'], actual_identity)
+    events = load_events(args, index, actual_identity, seed, saved)
     check_identity(saved['data_identity'], actual_identity)
 
     seed_all(seed)
     model = build_model(saved['route'], task, device, future_ode_rtol=config['rtol'], future_ode_atol=config['atol'],
                         attribute_graph_direction=config['attribute_graph_direction'],
                         observed_otreg_strength=config['observed_otreg_strength'], fusion=config['fusion'],
-                        retrieval_center_enabled=config['retrieval_center_enabled'])
+                        retrieval_center_enabled=config['retrieval_center_enabled'],
+                        event_encoder=config['event_encoder'], tabpfn_dim=config['tabpfn_dim'])
     model.head.record_finite_decreases = any('train_ode_monotonicity' in row for row in saved.get('history', []))
     model.load_state_dict(saved['state_dict'], strict=True)
-    ds = dataset(args, task, args.split, retrieval_centers=centers)
+    ds = dataset(args, task, args.split, retrieval_centers=centers, events=events)
     strategies = STRATEGIES if args.strategy == 'all' else (args.strategy,)
     if args.split == 'valid' and 'fixed_single' not in strategies:
         strategies = ('fixed_single', *strategies)
@@ -135,6 +137,7 @@ def main():
               'status': 'BASELINE_MISMATCH' if baseline_check and not baseline_check['passed'] else 'COMPLETE',
               'task_training': False, 'optimizer_updates': 0,
               'posterior_used': False, 'future_labels_used_for_prediction': False,
+              'training_context_totals_used': events is not None,
               'training_neighbor_futures_used': config['retrieval_center_enabled'],
               'split': args.split, 'test_used_for_strategy_selection': False,
               'checkpoint': {**file_source(args.checkpoint), 'epoch': saved['epoch'], 'commit': saved.get('commit')},

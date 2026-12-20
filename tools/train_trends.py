@@ -12,7 +12,8 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from data_processing.future_labels import FutureLabelIndex, file_source, check_future_bins
-from data_processing.image_preprocessing import IMAGE_METADATA, read_image_preprocessing
+from data_processing.image_preprocessing import read_image_preprocessing
+from data_processing.tabpfn_cache import add_event_args, input_paths, load_events
 from data_processing.retrieval_center import CACHE_IDENTITY_KEY, check_checkpoint_center, load_retrieval_centers
 from model.cumulative_ode import CumulativeODEError, MONOTONICITY_TOLERANCE
 from training.ode_diagnostics import ODEMonotonicityStats, save_ode_failure
@@ -36,6 +37,7 @@ def main():
                         help='Observed condition fusion (default: %(default)s); use the same value on resume')
     parser.add_argument('--target-cache', type=Path, required=True)
     parser.add_argument('--retrieval-center-cache', type=Path)
+    add_event_args(parser)
     parser.add_argument('--future-bins', type=int, help='Check the target cache bin count when supplied')
     parser.add_argument('--graph-data', default='mmcas_Twitter')
     parser.add_argument('--follower-cache', type=Path, required=True)
@@ -78,27 +80,25 @@ def main():
     check_future_bins(task, args.future_bins)
     saved = load_training_checkpoint(args.resume, device) if args.resume else None
     retrieval_enabled = args.retrieval_center_cache is not None
-    resolved_model_config = model_config(args.route, task, future_ode_rtol=args.future_ode_rtol,
-                                         future_ode_atol=args.future_ode_atol,
-                                         attribute_graph_direction=args.attribute_graph_direction,
-                                         observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion,
-                                         retrieval_center_enabled=retrieval_enabled)
     image_record = read_image_preprocessing(Path('data') / args.graph_data, index.source, task, args.max_seq)
     args.image_mode = image_record['image_mode'] if image_record else 'unrecorded'
     # Test fingerprints document input provenance without using test targets for selection.
     identity = {'raw_sha256': index.source['sha256'], 'raw_bytes': index.source['bytes'],
                 'target_config_sha256': index.payload['config_sha256']}
-    paths = {'target': args.target_cache, 'follower': args.follower_cache, 'global': args.global_cache}
-    if image_record is not None:
-        paths['image_preprocessing'] = Path('data') / args.graph_data / IMAGE_METADATA
-    for split in ('train', 'valid', 'test'):
-        paths['graph_' + split] = Path('data') / args.graph_data / f'{split}_t{task["observation_seconds"]:g}_s{args.max_seq}.pkl'
+    paths = {'target': args.target_cache, **input_paths(args, task)}
     for key, path in paths.items():
         source = file_source(path)
         identity[key] = {name: source[name] for name in ('sha256', 'bytes')}
     centers = None
     if retrieval_enabled:
         centers, identity[CACHE_IDENTITY_KEY] = load_retrieval_centers(args.retrieval_center_cache, task, identity)
+    event_cache = load_events(args, index, identity, args.seed, saved)
+    event_options = {'event_encoder': args.event_encoder, 'tabpfn_dim': event_cache.dim if event_cache else None}
+    resolved_model_config = model_config(args.route, task, future_ode_rtol=args.future_ode_rtol,
+                                         future_ode_atol=args.future_ode_atol,
+                                         attribute_graph_direction=args.attribute_graph_direction,
+                                         observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion,
+                                         retrieval_center_enabled=retrieval_enabled, **event_options)
     if saved is not None:
         saved_model_config = normalize_model_config(saved['model_config'])
         check_checkpoint_center(saved_model_config, saved['data_identity'], identity)
@@ -106,15 +106,15 @@ def main():
             raise ValueError(
                 f'Resume model config differs: saved={saved_model_config}; requested={resolved_model_config}. '
                 'Changed model settings require a new run/output.')
-    train_ds = dataset(args, task, 'train', retrieval_centers=centers)
-    valid_ds = dataset(args, task, 'valid', retrieval_centers=centers)
+    train_ds = dataset(args, task, 'train', retrieval_centers=centers, events=event_cache)
+    valid_ds = dataset(args, task, 'valid', retrieval_centers=centers, events=event_cache)
     training_config = {name: getattr(args, name) for name in
                        ('batch_size', 'lr', 'weight_decay', 'clip_norm', 'patience', 'seed', 'max_seq')}
     model = build_model(args.route, task, device, future_ode_rtol=args.future_ode_rtol,
                         future_ode_atol=args.future_ode_atol,
                         attribute_graph_direction=args.attribute_graph_direction,
                         observed_otreg_strength=args.observed_otreg_strength, fusion=args.fusion,
-                        retrieval_center_enabled=retrieval_enabled)
+                        retrieval_center_enabled=retrieval_enabled, **event_options)
     model.head.record_finite_decreases = True
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     generator = torch.Generator().manual_seed(args.seed)
@@ -236,7 +236,7 @@ def main():
     model.load_state_dict(best['state_dict'], strict=True)
     test_metrics = None
     if not args.skip_test:
-        test_ds = dataset(args, task, 'test', retrieval_centers=centers)
+        test_ds = dataset(args, task, 'test', retrieval_centers=centers, events=event_cache)
         test_metrics, predictions = evaluate(model, args.route, loader(test_ds, args.batch_size), device, args.seed,
                                              ode_stage='test')
         (output / 'test_predictions.json').write_text(json.dumps(predictions, ensure_ascii=False, indent=2), encoding='utf-8')

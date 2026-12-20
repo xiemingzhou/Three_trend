@@ -118,10 +118,12 @@ class ThreeTrendEncoder(GraphObservedEncoder):
 
 def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
                         fusion_hidden=64, include_follower=False, attribute_graph_direction='bidirectional',
-                        observed_otreg_strength=0.1, fusion='three-way'):
+                        observed_otreg_strength=0.1, fusion='three-way',
+                        event_encoder='supergat', tabpfn_dim=None):
     """Build the upper path with ConCat and explicit attribute edge direction."""
     from .spatiotemporal import MMCas
-    from .gnn.gcn import SuperGAT
+    if event_encoder == 'supergat':
+        from .gnn.gcn import SuperGAT
     from .temporal.concat_neural import NeuralPointProcess
     if (isinstance(observed_otreg_strength, bool) or not isinstance(observed_otreg_strength, numbers.Real)
             or not math.isfinite(observed_otreg_strength) or observed_otreg_strength < 0):
@@ -133,9 +135,15 @@ def build_upper_encoder(x_dim=40, y_dim=10, temporal_hidden=64, graph_heads=8,
     temporal = NeuralPointProcess(cond_dim=2 * x_dim + 2 * y_dim,
                             hidden_dims=[temporal_hidden], cond=True, style='gru',
                             otreg_strength=observed_otreg_strength)
-    backbone = MMCas(temporal, SuperGAT(x_dim, x_dim, graph_heads),
-                     SuperGAT(x_dim, x_dim, graph_heads), x_dim, y_dim,
-                     attribute_graph_direction=attribute_graph_direction)
+    if event_encoder == 'supergat' and tabpfn_dim is None:
+        tweet = SuperGAT(x_dim, x_dim, graph_heads)
+        cascade = SuperGAT(x_dim, x_dim, graph_heads)
+    elif event_encoder == 'tabpfn' and type(tabpfn_dim) is int and tabpfn_dim > 1:
+        tweet = cascade = None
+    else:
+        raise ValueError('Invalid event encoder or TabPFN dimension')
+    backbone = MMCas(temporal, tweet, cascade, x_dim, y_dim,
+                     attribute_graph_direction=attribute_graph_direction, tabpfn_dim=tabpfn_dim)
     encoder_cls = ThreeTrendEncoder if include_follower else GraphObservedEncoder
     encoder = encoder_cls(backbone, hidden=fusion_hidden)
     if fusion == ObservedFollowerFusion.kind:
