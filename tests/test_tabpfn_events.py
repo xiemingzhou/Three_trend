@@ -128,6 +128,18 @@ class EventTests(unittest.TestCase):
                 model_config('variational', task, event_encoder=encoder, tabpfn_dim=dim,
                              fusion='observed-follower')
 
+    def test_probe_rejects_batch_dependent_embeddings(self):
+        class BatchDependent(FakeRegressor):
+            def get_embeddings(self, x, data_source):
+                return super().get_embeddings(x, data_source) + len(x) * 0.005
+
+        group = SimpleNamespace(name='valid_f-1_b0', split='valid',
+                                queries=[('v', 0), ('v', 1)], references=[('a', 0), ('b', 0)])
+        tables = {'valid': {key: np.arange(5) for key in group.queries},
+                  'train': {key: np.arange(5) for key in group.references}}
+        with redirect_stdout(io.StringIO()), self.assertRaises(AssertionError):
+            offline.probe(group, tables, {'a': 1, 'b': 2}, BatchDependent, 2)
+
     def test_partial_cache_resume_and_rejection(self):
         rows = {s: {s: follower(s)} for s in SPLITS}
         groups, _ = contexts(rows, future_labels.make_config(60, 120), 100, 7)
@@ -238,8 +250,14 @@ class LocalPipelineTests(unittest.TestCase):
             cache = folder / 'events'
             run(offline, base)
             with patch.dict(sys.modules, tabpfn=SimpleNamespace(TabPFNRegressor=FakeRegressor)), \
+                    patch.object(FakeRegressor, '__init__', return_value=None) as init, \
                     patch.object(offline, 'version', return_value='synthetic'):
                 run(offline, [*base, '--mode', 'extract', '--weights', folder / 'raw.pkl', '--output', cache])
+            self.assertTrue(init.called)
+            for call in init.call_args_list:
+                self.assertEqual(call.kwargs['inference_precision'], torch.float32)
+            manifest = json.loads((cache / 'manifest.json').read_text(encoding='utf-8'))
+            self.assertEqual(manifest['spec']['inference_precision'], 'float32')
             args = SimpleNamespace(graph_data=folder.name, max_seq=100, follower_cache=folder / 'follower.pkl',
                                    global_cache=folder / 'global.pkl', target_cache=folder / 'k7.pkl',
                                    event_encoder='tabpfn', tabpfn_cache=cache)

@@ -58,8 +58,10 @@ def probe(group, tables, labels, factory, batch_size):
     sample = keys[:min(4, len(keys))]
     reversed_batch = query(model, table, sample[::-1], len(sample))[::-1]
     singletons = query(model, table, sample, 1)
-    for actual in (singletons, reversed_batch):
-        np.testing.assert_allclose(actual, reference[:len(sample)], atol=1e-5, rtol=1e-4)
+    for label, actual in (('single', singletons), ('reversed', reversed_batch)):
+        expected = reference[:len(sample)]
+        print(f'{group.name} {label} max_abs_diff={np.max(np.abs(actual - expected)):.8g}', flush=True)
+        np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-4)
     return reference.shape[1]
 
 
@@ -135,11 +137,13 @@ def main():
     spec = {'inputs': inputs, 'features': features, 'weights': fingerprint(args.weights),
             'tabpfn': version('tabpfn'), 'numpy': np.__version__, 'torch': str(torch.__version__),
             'sklearn': version('scikit-learn'), 'device': args.device, 'query_batch': args.query_batch,
-            'n_estimators': 1, 'dtype': 'float32', 'probe_atol': 1e-5, 'probe_rtol': 1e-4}
+            'n_estimators': 1, 'inference_precision': 'float32', 'dtype': 'float32',
+            'probe_atol': 1e-5, 'probe_rtol': 1e-4}
 
     def factory():
+        # Casting the returned embeddings cannot undo batch-dependent autocast rounding.
         return TabPFNRegressor(model_path=str(args.weights.resolve()), device=args.device,
-                               random_state=args.seed, n_estimators=1)
+                               random_state=args.seed, n_estimators=1, inference_precision=torch.float32)
 
     def extract(group):
         print(f'Extracting {group.name}', flush=True)
