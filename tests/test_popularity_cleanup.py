@@ -31,6 +31,12 @@ class CleanupStructureTests(unittest.TestCase):
         before = named(previous_tree('model/variational_popularity.py'), 'VariationalPopularityHead')
         after = named(ast.parse((ROOT/'model/variational_popularity.py').read_text(encoding='utf-8-sig')),
                       'VariationalPopularityHead')
+        # 1d7449e added a diagnostic switch after the cleanup baseline.
+        # Require this exact forwarding and still compare the entire solver call.
+        expected_call = named(before, '_solve').body[0].value
+        expected_call.keywords.append(ast.keyword(
+            arg='record_finite_decreases',
+            value=ast.parse('self.record_finite_decreases', mode='eval').body))
         for name in ('_sample', '_solve', 'readout', 'forward', 'predict', 'variational_terms'):
             self.assertEqual(ast.dump(named(before, name)), ast.dump(named(after, name)), name)
         old_base = named(previous, 'VariationalFutureHead')
