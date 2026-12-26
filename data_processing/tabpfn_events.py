@@ -12,6 +12,8 @@ from .future_labels import config_digest
 SPLITS = ('train', 'valid', 'test')
 BINS, FOLDS = 6, 5
 HISTORY_LIMIT = 10_000
+VARIANT = 'a2'
+RULE = 'any-retained-stage-v1'
 
 
 def retained(row, observation, max_seq):
@@ -47,7 +49,25 @@ class Group:
         return f'{self.split}_f{self.fold}_b{self.stage}'
 
 
-def contexts(rows, task, max_seq, seed):
+def any_stage_references(refs, candidates, window, stage):
+    # Re-select only the event position. The G3 eligibility, cap and ID order are final.
+    selected = []
+    crossed = possible = 0
+    for cid, _ in refs:
+        choices = candidates[cid]
+        rng = random.Random(config_digest([RULE, *window, cid, stage]))
+        pos, actual = rng.choice(choices)
+        selected.append((cid, pos))
+        crossed += actual != stage
+        possible += any(s != stage for _, s in choices)
+    count = len(refs)
+    audit = {'original_sha256': config_digest(refs), 'effective_sha256': config_digest(selected),
+             'changed_rate': sum(a != b for a, b in zip(refs, selected)) / max(1, count),
+             'cross_bin_rate': crossed / max(1, count), 'can_cross_rate': possible / max(1, count)}
+    return selected, audit
+
+
+def contexts(rows, task, max_seq, seed, *, variant='g3'):
     """Pick one event per cascade/bin, exclude the query fold, then cap history."""
     if set(rows) != set(SPLITS) or not all(rows.values()) or not 1 <= max_seq <= 100:
         raise ValueError('Expected three nonempty splits and at most 100 events')
@@ -57,6 +77,9 @@ def contexts(rows, task, max_seq, seed):
     train_ids = sorted(rows['train'], key=lambda cid: config_digest([*window, 'fold', cid]))
     folds = {cid: i % FOLDS for i, cid in enumerate(train_ids)}
     queries, representatives = defaultdict(list), defaultdict(list)
+    if variant not in ('g3', VARIANT):
+        raise ValueError(f'Unsupported variant {variant}')
+    candidates, audits = defaultdict(list), {}
     seen = set()
     counts = {}
     for split in SPLITS:
@@ -69,6 +92,8 @@ def contexts(rows, task, max_seq, seed):
             for pos, _, stage in retained(row, task['observation_seconds'], max_seq):
                 key = (cid, pos)
                 by_stage[stage].append(key)
+                if split == 'train' and variant == VARIANT:
+                    candidates[cid].append((pos, stage))
                 queries[split, folds.get(cid, -1), stage].append(key)
                 kept[stage] += 1
             full = [a + b for a, b in zip(full, row['event_counts'])]
@@ -87,10 +112,14 @@ def contexts(rows, task, max_seq, seed):
             rng = random.Random(config_digest([*window, 'history', fold, stage]))
             refs = sorted(rng.sample(refs, HISTORY_LIMIT))
         group = Group(split, fold, stage, keys, refs)
+        if variant == VARIANT:
+            refs, audits[group.name] = any_stage_references(refs, candidates, window, stage)
+            group.references = refs
         histories[group.name] = {'eligible': eligible, 'selected': len(refs),
                                  'sha256': config_digest(refs)}
         groups.append(group)
-    return groups, {'folds': folds, 'training_ids_sha256': dataset_id,
+    extra = {'audit': audits} if variant == VARIANT else {}
+    return groups, {**extra, 'folds': folds, 'training_ids_sha256': dataset_id,
                     'history_limit': HISTORY_LIMIT, 'histories': histories,
                     'representatives': [representatives[i] for i in range(BINS)],
                     'counts': counts, 'seed': seed, 'fold_count': FOLDS, 'bins': BINS}
