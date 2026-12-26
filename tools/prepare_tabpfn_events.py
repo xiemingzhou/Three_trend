@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from data_processing.future_labels import FutureLabelIndex
 from data_processing.image_preprocessing import read_image_preprocessing
-from data_processing.tabpfn_cache import fingerprint, input_paths, layout, write_cache
+from data_processing.tabpfn_cache import add_variant_arg, fingerprint, input_paths, layout, write_cache
 from data_processing.tabpfn_events import SPLITS, event_table, fit_content
 
 
@@ -75,7 +75,8 @@ def build_tables(args, index, groups):
         if split == 'train':
             pca = fit_content(graph)
         names, table, missing[split] = event_table(
-            graph, ds.base.rows, index.config['observation_seconds'], args.max_seq, pca)
+            graph, ds.base.rows, index.config['observation_seconds'], args.max_seq, pca,
+            variant=getattr(args, 'tabpfn_variant', 'g3'))
         expected = {k for g in groups if g.split == split for k in g.queries}
         if expected != table.keys() or (columns is not None and names != columns):
             raise ValueError(f'{split}: inconsistent global mapping, graph rows or columns')
@@ -107,6 +108,7 @@ def main():
     parser.add_argument('--query-batch', type=int, default=64)
     parser.add_argument('--weights', type=Path, help='Existing local TabPFN regression checkpoint')
     parser.add_argument('--output', type=Path)
+    add_variant_arg(parser)
     args = parser.parse_args()
     if args.query_batch < 1 or args.seed < 0:
         parser.error('Require positive query batch and nonnegative seed')
@@ -125,6 +127,8 @@ def main():
     summary = {g.name: {'eligible_history': sampling['histories'][g.name]['eligible'],
                         'history': len(g.references), 'queries': len(g.queries),
                         'distinct_targets': len({labels[k[0]] for k in g.references})} for g in groups}
+    if 'variant' in inputs:
+        print(json.dumps({k: inputs[k] for k in ('variant', 'rule', 'audit')}), flush=True)
     print(json.dumps({'window': [inputs['observation'], inputs['prediction']],
                       'history_limit': sampling['history_limit'],
                       'counts': sampling['counts'], 'groups': summary}), flush=True)

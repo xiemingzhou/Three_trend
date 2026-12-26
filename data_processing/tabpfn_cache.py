@@ -10,10 +10,25 @@ from .follower_bins import boundaries, precise_id, SCHEMA_VERSION
 from .future_labels import (audit_global_mapping, config_digest, file_source,
                             load_global_mapping)
 from .image_preprocessing import IMAGE_METADATA
-from .tabpfn_events import BINS, SPLITS, contexts, retained
+from .tabpfn_events import BINS, DROP_COLUMNS, RULE, SPLITS, VARIANT, contexts, retained
 
 SCHEMA = 'tabpfn_oof_events_v1'
 CACHE_KEY = 'tabpfn_events'
+ABLATION_SCHEMA = 'tabpfn_oof_events_ablation_v1'
+
+
+def add_variant_arg(parser):
+    parser.add_argument('--tabpfn-variant', choices=('g3', VARIANT), default='g3',
+                        help=f'Use original g3 or {VARIANT} ({RULE}) for this branch')
+
+
+def requested_variant(args):
+    variant = getattr(args, 'tabpfn_variant', 'g3')
+    if variant not in ('g3', VARIANT):
+        raise ValueError(f'Expected g3 or {VARIANT}, got {variant}')
+    if variant != 'g3' and getattr(args, 'event_encoder', 'tabpfn') != 'tabpfn':
+        raise ValueError(f'{variant} requires --event-encoder tabpfn')
+    return variant
 
 
 def fingerprint(path):
@@ -33,6 +48,7 @@ def input_paths(args, task, splits=SPLITS):
 
 def layout(args, index, seed, identity):
     """Reconstruct every expected key from source sidecars, independently of the cache."""
+    variant = requested_variant(args)
     task = index.config
     mapping = load_global_mapping(args.global_cache)
     audit_global_mapping(index, mapping)
@@ -60,6 +76,11 @@ def layout(args, index, seed, identity):
         'max_seq': args.max_seq, 'raw_sha256': index.source['sha256'], 'raw_bytes': index.source['bytes'],
         'files': {k: identity[k] for k in input_paths(args, task)},
         'train_totals_sha256': config_digest(labels), 'sampling': sampling}
+    # Leave legacy inputs byte-for-byte compatible with existing G3 runs.
+    if variant == VARIANT:
+        specification.update(schema=ABLATION_SCHEMA, variant=variant, rule=RULE)
+        specification['audit'] = {'drop_columns': list(DROP_COLUMNS),
+                                  'policy_sha256': config_digest([RULE, DROP_COLUMNS])}
     return specification, groups, labels
 
 
@@ -141,6 +162,12 @@ class EventCache:
             raise ValueError('Incomplete TabPFN cache: no manifest.json')
         manifest = _read(path)
         spec = manifest['spec']
+        inputs = spec['inputs']
+        for key in ('variant', 'rule', 'observation', 'prediction'):
+            default = 'g3' if key == 'variant' else None
+            if inputs.get(key, default) != expected.get(key, default):
+                raise ValueError(f'TabPFN {key}: expected {expected.get(key, default)}, '
+                                 f'got {inputs.get(key, default)}')
         run_id = config_digest(spec)
         if (run_id != manifest['run_id'] or config_digest(spec['inputs']) != config_digest(expected)
                 or set(manifest['shards']) != {group.name for group in groups}):
@@ -149,6 +176,11 @@ class EventCache:
         if type(self.dim) is not int or self.dim <= 1:
             raise ValueError('Invalid TabPFN dimension')
         self.identity = {**fingerprint(path), 'run_id': run_id, 'dim': self.dim}
+        if expected.get('variant') == VARIANT:
+            columns = spec['features']['columns']
+            if not columns or set(columns).intersection(DROP_COLUMNS) or len(set(columns)) != len(columns):
+                raise ValueError('Invalid A1 feature columns')
+            self.identity.update(variant=VARIANT, rule=RULE)
         self.observation = expected['observation']
         self.max_seq = expected['max_seq']
         # Shards are grouped by stage. Scatter them once into cascade order,
@@ -184,11 +216,13 @@ class EventCache:
 
 
 def add_event_args(parser):
+    add_variant_arg(parser)
     parser.add_argument('--event-encoder', choices=('supergat', 'tabpfn'), default='supergat')
     parser.add_argument('--tabpfn-cache', type=Path, help='Directory with a completed manifest.json')
 
 
 def load_events(args, index, identity, seed, saved=None):
+    requested_variant(args)
     if (args.event_encoder == 'tabpfn') != (args.tabpfn_cache is not None):
         raise ValueError('Provide --tabpfn-cache exactly for --event-encoder tabpfn')
     events = None
@@ -200,5 +234,6 @@ def load_events(args, index, identity, seed, saved=None):
         if (saved['model_config'].get('event_encoder', 'supergat') != args.event_encoder
                 or saved['model_config'].get('tabpfn_dim') != (events.dim if events else None)
                 or saved['data_identity'].get(CACHE_KEY) != identity.get(CACHE_KEY)):
-            raise ValueError('Checkpoint encoder or TabPFN cache differs')
+            raise ValueError('Checkpoint encoder or TabPFN cache differs: '
+                             f"expected {saved['data_identity'].get(CACHE_KEY)}, got {identity.get(CACHE_KEY)}")
     return events

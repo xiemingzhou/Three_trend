@@ -12,6 +12,8 @@ from .future_labels import config_digest
 SPLITS = ('train', 'valid', 'test')
 BINS, FOLDS = 6, 5
 HISTORY_LIMIT = 10_000
+VARIANT = 'a1'
+RULE = 'no-structure-stats-v1'
 
 
 def retained(row, observation, max_seq):
@@ -172,7 +174,10 @@ def fit_content(train_graph):
     return {'text': _pca(chunks(False), 8), 'image': _pca(chunks(True), 24)}
 
 
-def event_table(graph, rows, observation, max_seq, pca):
+DROP_COLUMNS = ('depth', 'parent_lag_seconds', 'is_root', 'parent_degree', 'width', 'unique_user_ratio')
+
+
+def event_table(graph, rows, observation, max_seq, pca, *, variant='g3'):
     """Return compact float32 rows in graph order and explicit original event keys."""
     columns = ['log_count1', 'log_count2', 'user_type', 'relative_time', 'event_index',
                'depth', 'parent_lag_seconds', 'is_root', 'parent_degree', 'width', 'unique_user_ratio']
@@ -185,6 +190,13 @@ def event_table(graph, rows, observation, max_seq, pca):
         if params['components']:
             transforms[name] = (np.asarray(params['mean']), np.asarray(params['components']).T)
             columns += [f'{name}_pc{j}' for j in range(len(params['components']))]
+    if variant not in ('g3', VARIANT):
+        raise ValueError(f'Unsupported variant {variant}')
+    if variant == VARIANT:
+        if any(columns.count(name) != 1 for name in DROP_COLUMNS):
+            raise ValueError('Expected each dropped structural statistic exactly once')
+        keep = [i for i, name in enumerate(columns) if name not in DROP_COLUMNS]
+        columns = [columns[i] for i in keep]
     keys, matrices = [], []
     for i, row in enumerate(rows):
         item = graph[i]
@@ -206,7 +218,10 @@ def event_table(graph, rows, observation, max_seq, pca):
             if name == 'image':
                 x[counts == 0] = np.nan
             parts.append(x)
-        matrices.append(np.column_stack(parts).astype(np.float32))
+        matrix = np.column_stack(parts)
+        if variant == VARIANT:
+            matrix = matrix[:, keep]
+        matrices.append(matrix.astype(np.float32))
         keys.extend((row['raw_cascade_id'], e[0]) for e in events)
     table = np.concatenate(matrices)
     if len(set(keys)) != len(keys) or table.shape != (len(keys), len(columns)) or np.isinf(table).any():
