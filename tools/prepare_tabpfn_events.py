@@ -11,9 +11,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from data_processing.future_labels import FutureLabelIndex
+from data_processing.future_labels import FutureLabelIndex, config_digest
 from data_processing.image_preprocessing import read_image_preprocessing
-from data_processing.tabpfn_cache import fingerprint, input_paths, layout, write_cache
+from data_processing.tabpfn_cache import add_variant_arg, fingerprint, input_paths, layout, write_cache
 from data_processing.tabpfn_events import SPLITS, event_table, fit_content
 
 
@@ -33,7 +33,12 @@ def fit_context(group, tables, labels, factory):
     refs = group.references
     if not refs or {k[0] for k in refs}.intersection(k[0] for k in group.queries):
         raise ValueError(f'{group.name}: empty history or overlapping query cascade')
-    y = np.asarray([labels[cid] for cid, _ in refs], dtype=np.float64)
+    values = [labels[cid] for cid, _ in refs]
+    if getattr(group, 'label_digest', ''):
+        values = [values[i] for i in group.label_order]
+        if config_digest(values) != group.label_digest:
+            raise ValueError(f'{group.name}: shuffled history labels differ from layout')
+    y = np.asarray(values, dtype=np.float64)
     if np.ptp(y) == 0:
         raise ValueError(f'{group.name}: constant history labels, cannot extract regression tokens')
     model = factory()
@@ -107,6 +112,7 @@ def main():
     parser.add_argument('--query-batch', type=int, default=64)
     parser.add_argument('--weights', type=Path, help='Existing local TabPFN regression checkpoint')
     parser.add_argument('--output', type=Path)
+    add_variant_arg(parser)
     args = parser.parse_args()
     if args.query_batch < 1 or args.seed < 0:
         parser.error('Require positive query batch and nonnegative seed')
@@ -125,6 +131,8 @@ def main():
     summary = {g.name: {'eligible_history': sampling['histories'][g.name]['eligible'],
                         'history': len(g.references), 'queries': len(g.queries),
                         'distinct_targets': len({labels[k[0]] for k in g.references})} for g in groups}
+    if 'variant' in inputs:
+        print(json.dumps({k: inputs[k] for k in ('variant', 'rule', 'audit')}), flush=True)
     print(json.dumps({'window': [inputs['observation'], inputs['prediction']],
                       'history_limit': sampling['history_limit'],
                       'counts': sampling['counts'], 'groups': summary}), flush=True)

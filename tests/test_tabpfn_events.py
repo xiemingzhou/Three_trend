@@ -14,7 +14,7 @@ import numpy as np
 
 from data_processing import follower_bins, future_labels
 from data_processing.tabpfn_cache import EventCache, write_cache
-from data_processing.tabpfn_events import (SPLITS, content, contexts, prefix_structure, retained)
+from data_processing.tabpfn_events import (RULE, SPLITS, VARIANT, content, contexts, prefix_structure, retained)
 from tools import prepare_tabpfn_events as offline
 from training.config import model_config, normalize_model_config
 
@@ -34,12 +34,117 @@ class FakeRegressor:
         return np.column_stack([x[:, :5], np.full(len(x), self.mean)]).squeeze()[None, ...]
 
 
+class RecordingRegressor(FakeRegressor):
+    def fit(self, x, y):
+        super().fit(x, y)
+        self.x, self.y = x.copy(), y.copy()
+
+    def get_embeddings(self, x, data_source):
+        self.query = x.copy()
+        return np.tile(super().get_embeddings(x, data_source), 32)  # 6 -> 192
+
+
 def follower(cid):
     return {'raw_cascade_id': cid, 'event_counts': [3, 1, 0, 0, 0, 1],
             'observed_positions_seconds': [(0, 0.), (1, 1.), (2, 10.), (3, 11.), (100, 60.)]}
 
 
 class EventTests(unittest.TestCase):
+    def test_variant_selection(self):
+        import argparse
+        from data_processing.tabpfn_cache import add_event_args, load_events, requested_variant
+        parser = argparse.ArgumentParser()
+        add_event_args(parser)
+        self.assertIsNone(load_events(parser.parse_args([]), None, {}, 7))
+        with self.assertRaisesRegex(ValueError, 'requires'):
+            load_events(parser.parse_args(['--tabpfn-variant', VARIANT]), None, {}, 7)
+        with self.assertRaises(ValueError):
+            requested_variant(SimpleNamespace(tabpfn_variant='other'))
+
+    def test_a3_only_permute_fit_labels(self):
+        from data_processing.tabpfn_events import label_permutation
+        rows = {s: {s + str(i): follower(s + str(i)) for i in range(20)} for s in SPLITS}
+        task = future_labels.make_config(60, 120, 8)
+        groups, info = contexts(rows, task, 100, 7)
+        labels = {cid: i // 2 for i, cid in enumerate(rows['train'])}
+        saved = labels.copy()
+        shared, changed = {}, False
+        for g in groups:
+            seed_args = (7, info['training_ids_sha256'], task)
+            order, audit = label_permutation(g, labels, *seed_args)
+            self.assertEqual((order, audit), label_permutation(g, dict(reversed(list(labels.items()))), *seed_args))
+            self.assertEqual(sorted(order), list(range(len(g.references))))
+            self.assertEqual(order, shared.setdefault((g.fold, g.stage), order))
+            g.label_order, g.label_digest = order, audit['labels_sha256']
+            table = {k: np.full(5, i) for i, k in enumerate(g.references + g.queries)}
+            model = offline.fit_context(g, {'train': table}, labels, RecordingRegressor)
+            offline.query(model, table, g.queries, 128)
+            original = [saved[cid] for cid, _ in g.references]
+            np.testing.assert_equal(model.x, [table[k] for k in g.references])
+            np.testing.assert_equal(model.query, [table[k] for k in g.queries])
+            np.testing.assert_equal(model.y, [original[i] for i in order])
+            self.assertEqual(sorted(model.y), sorted(original))
+            self.assertEqual(audit['label_change_rate'], np.mean(model.y != original))
+            changed |= bool(audit['label_change_rate'])
+            g.label_digest = 'invalid'
+            with self.assertRaisesRegex(ValueError, 'shuffled'):
+                offline.fit_context(g, {'train': table}, labels, RecordingRegressor)
+        self.assertTrue(changed)
+        self.assertEqual(saved, labels)
+
+    def test_ablation_cache_guards(self):
+        from data_processing.tabpfn_cache import fingerprint, input_paths, layout
+        with tempfile.TemporaryDirectory(dir=ROOT / 'data') as tmp:
+            folder = Path(tmp)
+            synthetic_files(folder)
+            args = SimpleNamespace(graph_data=folder.name, max_seq=100, follower_cache=folder / 'follower.pkl',
+                                   global_cache=folder / 'global.pkl', tabpfn_variant=VARIANT)
+            index = future_labels.FutureLabelIndex(pickle.loads((folder / 'target.pkl').read_bytes()))
+            identity = {k: fingerprint(v) for k, v in input_paths(args, index.config).items()}
+            inputs, groups, labels = layout(args, index, 7, identity)
+            args.tabpfn_variant = 'g3'
+            original, baseline, targets = layout(args, index, 7, identity)
+            self.assertEqual(labels, targets)
+            self.assertEqual([g.queries for g in groups], [g.queries for g in baseline])
+            self.assertEqual(inputs['sampling']['folds'], original['sampling']['folds'])
+            self.assertTrue(inputs['audit'])
+            for g, old in zip(groups, baseline):
+                self.assertEqual(g.references, old.references)
+                table = {key: np.ones(5) for key in g.references}
+                model = offline.fit_context(g, {'train': table}, labels, RecordingRegressor)
+                y = [targets[c] for c, _ in g.references]
+                np.testing.assert_equal(model.y, [y[i] for i in g.label_order])
+                self.assertEqual(inputs['audit'][g.name]['labels_sha256'],
+                                 future_labels.config_digest(model.y.astype(int).tolist()))
+            cache = folder / 'events'
+            spec = {'inputs': inputs, 'features': {'columns': ['event_index']}}
+            def extract(g):
+                return np.ones((len(g.queries), 4))
+            write_cache(cache, spec, groups, extract)
+            EventCache(cache, inputs, groups)
+            for wrong in (original, {**inputs, 'observation': 59}, {**inputs, 'rule': 'obsolete'},
+                          {**inputs, 'audit': {}}):
+                with self.assertRaises(ValueError):
+                    EventCache(cache, wrong, groups)
+            with self.assertRaises(FileExistsError):
+                write_cache(cache, spec, groups, extract)
+            partial = folder / 'partial'
+            def interrupt(g):
+                if g != groups[0]:
+                    raise InterruptedError
+                return extract(g)
+            with self.assertRaises(InterruptedError):
+                write_cache(partial, spec, groups, interrupt)
+            with self.assertRaisesRegex(ValueError, 'Different input'):
+                write_cache(partial, {'inputs': original}, baseline, extract)
+            receipt = partial / (groups[0].name + '.json')
+            record = json.loads(receipt.read_text())
+            record['references'] = 'wrong'
+            receipt.write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, 'fingerprint'):
+                write_cache(partial, spec, groups, extract)
+            self.assertFalse((partial / 'manifest.json').exists())
+
     def test_prefix_edges_ties_and_repeated_users(self):
         x = prefix_structure([0, 1, 1, 3], [1, 2, 1, 3], [[0, 0, 2], [1, 2, 3]])
         np.testing.assert_allclose(x[2], [1, 1, 0, 2, 2, 2/3])
@@ -119,6 +224,10 @@ class EventTests(unittest.TestCase):
         self.assertEqual((groups, info), contexts(rows, future_labels.make_config(60, 120, 7), 100, 7))
         other, _ = contexts(rows, task, 100, 8)
         self.assertNotEqual(evaluation[0], next(g.references for g in other if g.split == 'valid'))
+
+        rows['train'] = {str(i): root(str(i)) for i in range(9999)}
+        below, _ = contexts(rows, task, 100, 7)
+        self.assertEqual(len(next(g.references for g in below if g.split == 'valid')), 9999)
 
     def test_image_pca_and_raw_positions(self):
         from data_processing.tabpfn_events import event_table, fit_content
@@ -271,6 +380,15 @@ def run(entry, flags):
 
 class LocalPipelineTests(unittest.TestCase):
     def test_synthetic_extraction_training_resume_and_prior(self):
+        self.pipeline('g3')
+
+    def test_ablation_training_resume_and_prior(self):
+        self.pipeline(VARIANT)
+
+    def pipeline(self, variant):
+        ablated = variant == VARIANT
+        regressor = RecordingRegressor if ablated else FakeRegressor
+        dim = 192 if ablated else 6
         import torch
         from tools import train_trends, compare_prior_inference
         from data_processing.tabpfn_cache import fingerprint, input_paths, load_events
@@ -280,9 +398,11 @@ class LocalPipelineTests(unittest.TestCase):
             synthetic_files(folder)
             base = ['--graph-data', folder.name, '--global-cache', folder / 'global.pkl',
                     '--target-cache', folder / 'target.pkl', '--follower-cache', folder / 'follower.pkl']
+            if ablated:
+                base.extend(['--tabpfn-variant', variant])
             cache = folder / 'events'
             run(offline, base)
-            with patch.dict(sys.modules, tabpfn=SimpleNamespace(TabPFNRegressor=FakeRegressor)), \
+            with patch.dict(sys.modules, tabpfn=SimpleNamespace(TabPFNRegressor=regressor)), \
                     patch.object(FakeRegressor, '__init__', return_value=None) as init, \
                     patch.object(offline, 'version', return_value='synthetic'):
                 run(offline, [*base, '--mode', 'extract', '--weights', folder / 'raw.pkl', '--output', cache])
@@ -296,7 +416,18 @@ class LocalPipelineTests(unittest.TestCase):
                                    event_encoder='tabpfn', tabpfn_cache=cache)
             index = future_labels.FutureLabelIndex(pickle.loads(args.target_cache.read_bytes()))
             identity = {k: fingerprint(v) for k, v in input_paths(args, index.config).items()}
+            if ablated:
+                with self.assertRaisesRegex(ValueError, 'variant'):
+                    load_events(args, index, identity, 7)
+                args.tabpfn_variant = variant
             events = load_events(args, index, identity, 7)
+            self.assertEqual(events.dim, dim)
+            if ablated:
+                self.assertEqual(events.identity['variant'], variant)
+                self.assertEqual(events.identity['rule'], RULE)
+            else:
+                self.assertNotIn('variant', events.identity)
+                self.assertNotIn('variant', manifest['spec']['inputs'])
             with self.assertRaises(ValueError):
                 load_events(args, index, identity, 9)
             ds = dataset(args, index.config, 'train', events=events)
@@ -326,10 +457,10 @@ class LocalPipelineTests(unittest.TestCase):
             full = torch.load(folder / 'continuous' / 'last.pth', map_location='cpu', weights_only=True)
             for name, value in last['state_dict'].items():
                 torch.testing.assert_close(value, full['state_dict'][name], atol=0, rtol=0)
-            self.assertEqual(last['model_config']['tabpfn_dim'], 6)
+            self.assertEqual(last['model_config']['tabpfn_dim'], dim)
             self.assertEqual(last['data_identity']['tabpfn_events'], events.identity)
             trained = build_model('variational', last['task_config'], 'cpu', fusion='observed-follower',
-                                  event_encoder='tabpfn', tabpfn_dim=6, retrieval_center_enabled=True)
+                                  event_encoder='tabpfn', tabpfn_dim=dim, retrieval_center_enabled=True)
             trained.load_state_dict(last['state_dict'], strict=True)
             parameters = dict(trained.named_parameters())
             optimizer = torch.optim.AdamW(trained.parameters())
@@ -345,6 +476,9 @@ class LocalPipelineTests(unittest.TestCase):
             run(compare_prior_inference, [*live, *prior, '--output', folder / 'eval'])
             report = json.loads((folder / 'eval' / 'report.json').read_text(encoding='utf-8'))
             self.assertTrue(report['baseline_check']['passed'])
+            self.assertEqual(report['data_identity_checked']['tabpfn_events'], events.identity)
+            if ablated:
+                base = base[:-2]  # Exercise the unmodified default supergat path below.
             with self.assertRaisesRegex(ValueError, 'Checkpoint encoder'):
                 run(compare_prior_inference, [*base, *prior, '--device', 'cpu', '--output', folder / 'wrong',
                                               '--retrieval-center-cache', folder / 'centers.json'])

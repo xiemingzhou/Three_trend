@@ -12,6 +12,8 @@ from .future_labels import config_digest
 SPLITS = ('train', 'valid', 'test')
 BINS, FOLDS = 6, 5
 HISTORY_LIMIT = 10_000
+VARIANT = 'a3'
+RULE = 'shuffle-history-labels-v1'
 
 
 def retained(row, observation, max_seq):
@@ -41,10 +43,27 @@ class Group:
     stage: int
     queries: list
     references: list
+    label_order: tuple = ()
+    label_digest: str = ''
 
     @property
     def name(self):
         return f'{self.split}_f{self.fold}_b{self.stage}'
+
+
+def label_permutation(group, labels, seed, training_ids_sha256, task):
+    # Validation and test share fold -1. Never seed from the split or its labels.
+    key = [RULE, seed, training_ids_sha256, task['observation_seconds'],
+           task['prediction_seconds'], group.fold, group.stage]
+    original = [labels[cid] for cid, _ in group.references]
+    order = list(range(len(original)))
+    random.Random(config_digest(key)).shuffle(order)
+    effective = [original[i] for i in order]
+    n = max(1, len(order))
+    return tuple(order), {
+        'order_sha256': config_digest(order), 'labels_sha256': config_digest(effective),
+        'index_change_rate': sum(i != j for i, j in enumerate(order)) / n,
+        'label_change_rate': sum(a != b for a, b in zip(original, effective)) / n}
 
 
 def contexts(rows, task, max_seq, seed):
